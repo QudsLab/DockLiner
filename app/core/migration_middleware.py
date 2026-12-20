@@ -13,7 +13,7 @@ class MigrationMiddleware(BaseHTTPMiddleware):
         # Always allow these paths so the migration page and login work.
         allow = (
             path.startswith("/static/") or
-            path in ("/login", "/api/login", "/logout", "/api/logout", "/migration") or
+            path in ("/login", "/api/login", "/logout", "/api/logout", "/migration", "/api/ping") or
             path.startswith("/api/migration/")
         )
         if allow or not PENDING_MIGRATION_OPS:

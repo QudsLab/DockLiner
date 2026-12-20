@@ -6,7 +6,8 @@
   function ensurePrefix(states){
     var result = {};
     for(var state in states){
-      if(states.hasOwnProperty(state)){
+      // Non-state keys such as `meta: {lineComment: "#"}` are not rule lists.
+      if(states.hasOwnProperty(state) && Array.isArray(states[state])){
         result[state] = states[state].map(function(rule){ return Object.assign({}, rule); });
       }
     }
@@ -19,37 +20,33 @@
         startState: function(){ return { state: "start", regexIndex: 0, stack: [] }; },
         copyState: function(s){ return { state: s.state, regexIndex: s.regexIndex, stack: s.stack.slice() }; },
         token: function(stream, state){
-          var rules = prefixedStates[state.state];
+          var rules = prefixedStates[state.state] || prefixedStates.start || [];
           for(var i = 0; i < rules.length; i++){
             var rule = rules[i];
-            var matched = false;
-            var m;
-            if(rule.regex && (m = stream.match(rule.regex, false))){
-              stream.match(rule.regex);
-              matched = true;
-            } else if(rule.sol && stream.sol()){
-              matched = true;
-            } else if(rule.token === null && !stream.eol()){
-              stream.next();
-              matched = true;
+            // `sol: true` is a condition ("only at the start of a line"), not a match.
+            if(rule.sol && !stream.sol()) continue;
+            if(!rule.regex) continue;
+            var start = stream.pos;
+            if(!stream.match(rule.regex)) continue;
+            // A zero-width match only matters if it changes state.
+            if(stream.pos === start && !rule.next && !rule.push && !rule.pop) continue;
+            if(rule.pop){
+              state.state = state.stack.pop() || "start";
+            } else if(rule.push){
+              state.stack.push(state.state);
+              state.state = rule.push === true ? rule.next : rule.push;
+            } else if(rule.next){
+              state.state = rule.next;
             }
-            if(matched){
-              if(rule.next){
-                if(rule.pop){
-                  state.state = state.stack.pop() || "start";
-                } else if(rule.push){
-                  state.stack.push(state.state);
-                  state.state = rule.next;
-                } else {
-                  state.state = rule.next;
-                }
-              }
-              var tok = rule.token;
-              if(tok === undefined) tok = null;
-              return tok;
+            // CodeMirror requires every call to consume input.
+            if(stream.pos === start) stream.next();
+            var tok = rule.token;
+            if(Array.isArray(tok)){
+              tok = tok.filter(function(t){ return t; })[0] || null;
             }
+            return tok === undefined ? null : tok;
           }
-          if(!stream.eol()) stream.next();
+          stream.next();
           return null;
         }
       };

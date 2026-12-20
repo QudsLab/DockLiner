@@ -20,6 +20,38 @@ def create_app() -> FastAPI:
     app.mount("/static", StaticFiles(directory="app/static"), name="static")
     app.include_router(pages.router)
     app.include_router(api.router)
+    # Dispose of failed/stale/superseded downloads in the background. Started on
+    # startup (served worker only), not at import: main.py also imports the app in
+    # the auto-reloader process, which must not run a second cleanup thread.
+    @app.on_event("startup")
+    def _start_download_janitor() -> None:
+        from app.services.download_janitor import DownloadJanitor
+        DownloadJanitor.start_background()
+
+    # Operations (build/deploy/update) run in threads of this process, so after a
+    # restart none can still be running. Close any left open by the previous process
+    # so the UI doesn't wait on them forever.
+    @app.on_event("startup")
+    def _close_interrupted_operations() -> None:
+        try:
+            from sqlalchemy import func
+            from app.core.db import SessionLocal
+            from app.models.project import OperationLog
+            db = SessionLocal()
+            try:
+                finished = db.query(OperationLog.op_key).filter(
+                    OperationLog.op_key.isnot(None), OperationLog.status.in_(["success", "error"]))
+                open_ops = (db.query(OperationLog.op_key, func.min(OperationLog.project_id), func.min(OperationLog.op_type))
+                            .filter(OperationLog.op_key.isnot(None), ~OperationLog.op_key.in_(finished))
+                            .group_by(OperationLog.op_key).all())
+                for op_key, project_id, op_type in open_ops:
+                    db.add(OperationLog(project_id=project_id, op_type=op_type, op_key=op_key, status="error",
+                                        line="[interrupted] DockLiner restarted while this was running; run it again"))
+                db.commit()
+            finally:
+                db.close()
+        except Exception:
+            pass
     return app
 
 

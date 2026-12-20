@@ -1,8 +1,127 @@
 <!doctype html>
-<html lang="en" data-theme="dark">
+<html lang="en" data-theme="{{ 'light' if request.cookies.get('dockliner-theme') == 'light' else 'dark' }}">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1, user-scalable=no">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <script>
+    // Runs before first paint so pages never flash the default palette.
+    const PRESETS = {
+      Mono: {
+        dark:  { canvas:'#0a0a0a', card:'#151515', ink:'#f5f5f5', body:'#b8b8b8', muted:'#757575', border:'#3a3a3a', accent:'#e5e5e5', onAccent:'#0a0a0a' },
+        light: { canvas:'#f4f4f4', card:'#ffffff', ink:'#111111', body:'#333333', muted:'#595959', border:'#b8b8b8', accent:'#111111', onAccent:'#ffffff' },
+      },
+      Clay: {
+        dark:  { canvas:'#171412', card:'#241f1d', ink:'#faf9f5', body:'#b8b0a8', muted:'#8a817a', border:'#4a423e', accent:'#fb923c', onAccent:'#170f0b' },
+        light: { canvas:'#f6f4f1', card:'#ffffff', ink:'#1a1614', body:'#4a4541', muted:'#7d7873', border:'#c4b5a5', accent:'#c2410c', onAccent:'#ffffff' },
+      },
+      Obsidian: {
+        dark:  { canvas:'#0a0a0a', card:'#181818', ink:'#fafafa', body:'#a3a3a3', muted:'#6e6e6e', border:'#4a4a4a', accent:'#f97316', onAccent:'#0a0a0a' },
+        light: { canvas:'#f2f2f2', card:'#ffffff', ink:'#171717', body:'#404040', muted:'#6e6e6e', border:'#a3a3a3', accent:'#c2410c', onAccent:'#ffffff' },
+      },
+      Ember: {
+        dark:  { canvas:'#160c0c', card:'#221414', ink:'#ffffff', body:'#e2bdae', muted:'#a07c71', border:'#4d3330', accent:'#fb923c', onAccent:'#160c0c' },
+        light: { canvas:'#fff5f2', card:'#ffffff', ink:'#1f0f0c', body:'#553a33', muted:'#7a5a50', border:'#eac4b8', accent:'#c2410c', onAccent:'#ffffff' },
+      },
+      Terminal: {
+        dark:  { canvas:'#030703', card:'#0f1f0f', ink:'#ffffff', body:'#a7d4a7', muted:'#5a9a5a', border:'#2a5c2a', accent:'#4ade80', onAccent:'#030703' },
+        light: { canvas:'#f0fdf4', card:'#ffffff', ink:'#052e16', body:'#166534', muted:'#3f6212', border:'#4ade80', accent:'#15803d', onAccent:'#ffffff' },
+      },
+      Slate: {
+        dark:  { canvas:'#0b101a', card:'#151d2c', ink:'#ffffff', body:'#a3b3c9', muted:'#6d819c', border:'#33425c', accent:'#fb923c', onAccent:'#0b101a' },
+        light: { canvas:'#f5f7fa', card:'#ffffff', ink:'#080d15', body:'#2d3748', muted:'#536079', border:'#c8ced6', accent:'#c2410c', onAccent:'#ffffff' },
+      },
+    };
+
+    function getCookie(name){
+      const v = document.cookie.match('(?:^|; )' + name.replace(/([.$?*|{}()[\]\\/+^])/g, '\\$1') + '=([^;]*)');
+      return v ? decodeURIComponent(v[1]) : '';
+    }
+    function setCookie(name, value){
+      document.cookie = name + '=' + encodeURIComponent(value) + ';path=/;max-age=31536000;SameSite=Lax';
+    }
+    function hexToRgb(hex){
+      const n = hex.replace('#','');
+      const bigint = parseInt(n, 16);
+      return { r:(bigint>>16)&255, g:(bigint>>8)&255, b:bigint&255 };
+    }
+    function mix(hex, ratio, baseHex){
+      const a = hexToRgb(hex), b = hexToRgb(baseHex);
+      return `rgb(${Math.round(a.r*ratio+b.r*(1-ratio))},${Math.round(a.g*ratio+b.g*(1-ratio))},${Math.round(a.b*ratio+b.b*(1-ratio))})`;
+    }
+    function clamp(n){ return Math.max(0, Math.min(255, Math.round(n))); }
+    function scaleColor(value, scale){
+      if (!value) return value;
+      if (value.startsWith('#')) {
+        const {r,g,b} = hexToRgb(value);
+        return `rgb(${clamp(r*scale)},${clamp(g*scale)},${clamp(b*scale)})`;
+      }
+      if (value.startsWith('rgb')) {
+        const m = value.match(/rgb\((\d+),\s*(\d+),\s*(\d+)\)/);
+        if (m) return `rgb(${clamp(m[1]*scale)},${clamp(m[2]*scale)},${clamp(m[3]*scale)})`;
+      }
+      return value;
+    }
+    function scaleHex(hex, scale){ return scaleColor(hex, scale); }
+    function contrastColor(hex, targetHex, ratio){
+      const a = hexToRgb(hex), b = hexToRgb(targetHex);
+      return `rgb(${Math.round(a.r*(1-ratio)+b.r*ratio)},${Math.round(a.g*(1-ratio)+b.g*ratio)},${Math.round(a.b*(1-ratio)+b.b*ratio)})`;
+    }
+    function applyGlobalAppearance(){
+      const html = document.documentElement;
+      const theme = html.dataset.theme || 'dark';
+      const isDark = theme === 'dark';
+      const presetName = (getCookie('dockliner-preset') || 'slate').toLowerCase();
+      const preset = PRESETS[presetName.charAt(0).toUpperCase() + presetName.slice(1)] || PRESETS.Slate;
+      const p = preset[theme];
+      const font = getCookie('dockliner-font') || "'Fira Code', monospace";
+      const size = getCookie('dockliner-font-size') || '100';
+      const weight = getCookie('dockliner-font-weight') || '400';
+      const boost = getCookie('dockliner-accessibility-boost') || 'none';
+
+      html.style.setProperty('--ui-font-scale', parseFloat(size) / 100);
+      html.style.setProperty('--ui-font-weight', weight);
+      html.style.setProperty('--ui-font-family', font);
+      html.dataset.preset = presetName;
+      html.dataset.accessibilityBoost = boost;
+
+      html.style.setProperty('--ink', p.ink);
+      html.style.setProperty('--body', p.body);
+      html.style.setProperty('--muted', p.muted);
+      html.style.setProperty('--muted-soft', scaleColor(p.muted, 0.85));
+      html.style.setProperty('--canvas', p.canvas);
+      html.style.setProperty('--surface-soft', mix(p.card, 0.85, p.canvas));
+      html.style.setProperty('--surface-card', p.card);
+      html.style.setProperty('--surface-cream-strong', mix(p.border, 0.6, p.card));
+      html.style.setProperty('--surface-dark', p.card);
+      html.style.setProperty('--surface-dark-elevated', mix(p.card, 0.9, p.ink));
+      html.style.setProperty('--surface-dark-soft', mix(p.card, 0.85, p.canvas));
+      html.style.setProperty('--on-dark', isDark ? '#ffffff' : p.ink);
+      html.style.setProperty('--on-dark-soft', isDark ? p.muted : p.body);
+      html.style.setProperty('--hairline', p.border);
+      html.style.setProperty('--hairline-soft', mix(p.border, 0.75, p.canvas));
+      html.style.setProperty('--primary', p.accent);
+      html.style.setProperty('--primary-active', isDark ? scaleColor(p.accent, 1.2) : scaleColor(p.accent, 0.85));
+      html.style.setProperty('--primary-disabled', p.muted);
+      html.style.setProperty('--on-primary', p.onAccent);
+      html.style.setProperty('--accent-amber', p.accent);
+      html.style.setProperty('--logo-accent', p.accent);
+      html.style.setProperty('--logo-text', p.ink);
+      html.style.setProperty('--focus-glow', p.accent + '33');
+
+      // Accessibility boost: pull text toward white (dark) / black (light) and strengthen borders
+      const boostMap = { 'none':0, 'mild':0.12, 'strong':0.25, 'max':0.42 };
+      const boostRatio = boostMap[boost] || 0;
+      if (boostRatio) {
+        const target = isDark ? '#ffffff' : '#000000';
+        html.style.setProperty('--ink', contrastColor(p.ink, target, boostRatio));
+        html.style.setProperty('--body', contrastColor(p.body, target, boostRatio * 0.85));
+        html.style.setProperty('--muted', contrastColor(p.muted, target, boostRatio * 0.7));
+        html.style.setProperty('--hairline', contrastColor(p.border, target, boostRatio * 0.55));
+      }
+    }
+    document.documentElement.dataset.theme = getCookie('dockliner-theme') === 'light' ? 'light' : 'dark';
+    applyGlobalAppearance();
+  </script>
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
@@ -12,8 +131,9 @@
   <link rel="manifest" href="/static/manifest.json">
   <title>{% block title %}DockLiner{% endblock %}</title>
   <link rel="icon" type="image/svg+xml" href="/static/img/icon.svg">
-  <link rel="stylesheet" href="/static/css/root.css?v=7">
-  <link rel="stylesheet" href="/static/css/components.css?v=7">
+  <link rel="stylesheet" href="/static/css/root.css?v=8">
+  <link rel="stylesheet" href="/static/css/components.css?v=8">
+  <script src="/static/js/common.js?v=5"></script>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500&family=Cormorant+Garamond:wght@400;500&family=JetBrains+Mono:wght@400&display=swap" rel="stylesheet">
@@ -75,7 +195,7 @@
     .bottom-nav a:hover, .bottom-nav a.active { color:var(--ink); background:var(--surface-card); }
     .bottom-nav a.active svg { color:var(--primary); }
 
-    <!-- Desktop nav with icons -->
+    /* Desktop nav with icons */
     .nav-link { display:flex; align-items:baseline; gap:6px; font-family:var(--ui-font-family,var(--font-body)); }
     .nav-link svg { width:16px; height:16px; fill:currentColor; flex-shrink:0; position:relative; top:2px; }
     .nav-link span { font-size:13px; }
@@ -139,7 +259,8 @@
       body { padding-top:calc(52px + env(safe-area-inset-top)); }
       .layout { padding-top:8px; }
       html, body { -webkit-tap-highlight-color:transparent; }
-      body { user-select:none; -webkit-user-select:none; -webkit-touch-callout:none; }
+      /* App-like chrome, but logs, paths and inputs stay selectable. */
+      .mobile-top-bar, .bottom-nav, .btn { user-select:none; -webkit-user-select:none; -webkit-touch-callout:none; }
       .layout {
         padding:16px;
         padding-top:8px;
@@ -158,6 +279,43 @@
     @media (min-width:769px) {
       .logo-mobile { display:none !important; }
       .logo-desktop { display:block !important; }
+    }
+
+    /* Smooth same-origin page changes instead of a white/blank flash (Chromium, Safari 18+). */
+    @view-transition { navigation: auto; }
+    ::view-transition-old(root), ::view-transition-new(root) { animation-duration: .16s; }
+    .nav-bar, .bottom-nav, .mobile-top-bar { view-transition-name: none; }
+
+    /* Update dot + chip */
+    .nav-link, .bottom-link { position:relative; }
+    .upd-dot { position:absolute; top:2px; right:-6px; width:8px; height:8px; border-radius:50%; background:var(--primary); box-shadow:0 0 0 2px var(--surface-soft); }
+    .bottom-link .upd-dot { top:4px; right:calc(50% - 16px); }
+    .update-chip { display:inline-flex; align-items:center; gap:6px; padding:4px 10px; border-radius:999px; border:1px solid var(--primary); background:color-mix(in srgb, var(--primary) 14%, transparent); color:var(--primary); font-size:12px; font-weight:600; cursor:pointer; white-space:nowrap; }
+    .update-chip .material-symbols-outlined { font-size:16px; }
+    .update-chip[hidden] { display:none; }
+    .mobile-top-bar .top-actions { display:flex; align-items:center; gap:6px; }
+
+    /* Self-update modal */
+    #update-modal .modal-box { width:min(560px, calc(100vw - 32px)); max-width:calc(100vw - 32px); padding:24px; }
+    .upd-step { font-size:14px; color:var(--ink); margin:4px 0 12px; display:flex; align-items:center; gap:8px; }
+    .upd-step.ok { color:var(--success); }
+    .upd-step.error { color:var(--error); white-space:pre-wrap; }
+    .upd-meta { font-family:var(--font-mono); font-size:12px; color:var(--muted); margin-bottom:10px; }
+    .upd-commits { list-style:none; margin:0 0 12px; padding:0; max-height:220px; overflow:auto; border:1px solid var(--hairline); border-radius:var(--radius-md); }
+    .upd-commits li { display:grid; grid-template-columns:auto 1fr auto; gap:10px; align-items:baseline; padding:8px 12px; border-bottom:1px solid var(--hairline); font-size:13px; color:var(--body); }
+    .upd-commits li:last-child { border-bottom:none; }
+    .upd-commits code { color:var(--primary); font-size:12px; }
+    .upd-commits time { color:var(--muted); font-size:11px; white-space:nowrap; }
+    .upd-warn { font-size:12px; color:var(--warning); background:rgba(245,158,11,.1); border:1px solid rgba(245,158,11,.25); border-radius:var(--radius-md); padding:8px 12px; margin-bottom:12px; display:grid; gap:4px; }
+    .upd-warn[hidden], .upd-commits[hidden], .upd-log[hidden], .upd-progress[hidden] { display:none; }
+    .upd-log { background:var(--canvas); color:var(--body); border:1px solid var(--hairline); border-radius:var(--radius-md); padding:10px 12px; font-family:var(--font-mono); font-size:11px; line-height:1.5; max-height:160px; overflow:auto; white-space:pre-wrap; margin:0 0 12px; user-select:text; }
+    .upd-progress { height:3px; border-radius:3px; background:var(--hairline); overflow:hidden; margin-bottom:12px; }
+    .upd-progress::after { content:""; display:block; height:100%; width:35%; background:var(--primary); border-radius:3px; animation:updSlide 1.1s ease-in-out infinite; }
+    @keyframes updSlide { from { transform:translateX(-100%); } to { transform:translateX(300%); } }
+    @media (max-width:768px){
+      #update-modal { align-items:flex-end; padding:0; }
+      #update-modal .modal-box { width:100%; max-width:100%; border-radius:20px 20px 0 0; padding:20px 16px calc(20px + env(safe-area-inset-bottom)); }
+      #update-modal .modal-actions .btn { flex:1; }
     }
   </style>
   <style id="ui-adapt">
@@ -192,14 +350,17 @@
         <img src="/static/img/icon.svg" alt="" class="logo-m" id="mobileLogo">
         <span class="brand-text" style="font-family:var(--ui-font-family,var(--font-display));font-size:20px;color:var(--logo-text);">Dock<span style="color:var(--primary);">Liner</span></span>
       </a>
-      <button class="theme-btn" id="mobileThemeBtn" onclick="toggleTheme(document.documentElement.dataset.theme==='dark')" title="Toggle theme" style="background:none;border:none;color:var(--muted);font-size:18px;cursor:pointer;padding:4px;">☾</button>
+      <div class="top-actions">
+        <button class="update-chip" id="updateChipMobile" hidden onclick="DLUpdate.open()" aria-label="DockLiner update available"><span class="material-symbols-outlined">system_update_alt</span>Update</button>
+        <button class="theme-btn" id="mobileThemeBtn" onclick="toggleTheme(document.documentElement.dataset.theme==='dark')" title="Toggle theme" aria-label="Toggle theme" style="background:none;border:none;color:var(--muted);font-size:18px;cursor:pointer;padding:6px;">{{ '☀' if request.cookies.get('dockliner-theme') == 'light' else '☾' }}</button>
+      </div>
     </div>
 
     <!-- Desktop nav -->
     <nav class="nav-bar">
       <a href="/" class="nav-brand logo-wrap" style="text-decoration:none;">
         <img src="/static/img/icon.svg" alt="" class="logo logo-mobile" style="display:none;" width="28" height="28">
-        <img src="/static/img/logo_dark.svg" alt="" class="logo logo-desktop" id="desktopLogo" style="display:none;" height="28">
+        <img src="/static/img/{{ 'logo_light' if request.cookies.get('dockliner-theme') == 'light' else 'logo_dark' }}.svg" alt="DockLiner" class="logo logo-desktop" id="desktopLogo" style="display:none;" height="28">
         <span class="brand-text" style="font-family:var(--ui-font-family,var(--font-display));font-size:22px;color:var(--logo-text);">Dock<span style="color:var(--primary);">Liner</span></span>
       </a>
     <div class="nav-links">
@@ -219,10 +380,12 @@
         <svg viewBox="0 0 24 24"><path d="M19 3H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zm-7 14H7v-2h5v2zm5-4H7v-2h10v2zm0-4H7V7h10v2z"/></svg>Logs
       </a>
       <a href="/settings" class="nav-link {% if request.url.path == '/settings' %}nav-link-active{% endif %}" title="Settings">
+        <span class="upd-dot" data-update-dot hidden></span>
         <svg viewBox="0 0 24 24"><path d="M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58a.49.49 0 00.12-.61l-1.92-3.32a.488.488 0 00-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54a.484.484 0 00-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c.59.24-1.13.56-1.62.94l-2.39-.96c-.22-.08-.47 0-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.05.3-.07.62-.07.94s.02.64.07.94l-2.03 1.58a.49.49 0 00-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.07-.47-.12-.61l-2.01-1.58zM12 15.6c-1.98 0-3.6-1.62-3.6-3.6s1.62-3.6 3.6-3.6 3.6 1.62 3.6 3.6-1.62 3.6-3.6 3.6z"/></svg>Settings
       </a>
+      <button class="update-chip" id="updateChip" hidden onclick="DLUpdate.open()"><span class="material-symbols-outlined">system_update_alt</span>Update <span data-count></span></button>
       <label class="theme-switch" title="Toggle theme">
-        <input type="checkbox" id="themeCheckbox" onchange="toggleTheme(this.checked)">
+        <input type="checkbox" id="themeCheckbox" onchange="toggleTheme(this.checked)" {% if request.cookies.get('dockliner-theme') == 'light' %}checked{% endif %}>
         <span class="theme-slider"></span>
       </label>
     </div>
@@ -251,6 +414,7 @@
       <span>Logs</span>
     </a>
     <a href="/settings" id="bottomNavSettings" class="bottom-link {% if request.url.path == '/settings' %}active{% endif %}">
+      <span class="upd-dot" data-update-dot hidden></span>
       <svg viewBox="0 0 24 24"><path d="M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58a.49.49 0 00.12-.61l-1.92-3.32a.488.488 0 00-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54a.484.484 0 00-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c.59.24-1.13.56-1.62.94l-2.39-.96c-.22-.08-.47 0-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.05.3-.07.62-.07.94s.02.64.07.94l-2.03 1.58a.49.49 0 00-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.07-.47-.12-.61l-2.01-1.58zM12 15.6c-1.98 0-3.6-1.62-3.6-3.6s1.62-3.6 3.6-3.6 3.6 1.62 3.6 3.6-1.62 3.6-3.6 3.6z"/></svg>
       <span>Settings</span>
     </a>
@@ -292,125 +456,27 @@
     </div>
   </div>
 
-  <script src="/static/js/common.js?v=2"></script>
+  <!-- DockLiner self-update -->
+  <div id="update-modal" class="modal-overlay" style="display:none;" onclick="if(event.target===this)DLUpdate.close()">
+    <div class="modal-box" role="dialog" aria-labelledby="upd-title">
+      <h3 class="modal-title" id="upd-title">Update DockLiner</h3>
+      <div class="upd-step" id="upd-step">Checking for updates...</div>
+      <div class="upd-meta" id="upd-meta"></div>
+      <div class="upd-progress" id="upd-progress" hidden></div>
+      <ul class="upd-commits" id="upd-commits" hidden></ul>
+      <div class="upd-warn" id="upd-warn" hidden></div>
+      <pre class="upd-log" id="upd-log" hidden></pre>
+      <div class="modal-actions" style="display:flex;justify-content:flex-end;gap:10px;">
+        <button class="btn btn-secondary" id="upd-close" onclick="DLUpdate.close()">Close</button>
+        <button class="btn btn-primary" id="upd-run" hidden onclick="DLUpdate.run()">
+          <span class="material-symbols-outlined">system_update_alt</span>Update &amp; restart
+        </button>
+      </div>
+    </div>
+  </div>
+
   <script>
     // Global appearance helpers: every page reads cookies and applies theme/font/accessibility
-    const PRESETS = {
-      Mono: {
-        dark:  { canvas:'#0a0a0a', card:'#151515', ink:'#f5f5f5', body:'#b8b8b8', muted:'#757575', border:'#3a3a3a', accent:'#e5e5e5', onAccent:'#0a0a0a' },
-        light: { canvas:'#f4f4f4', card:'#ffffff', ink:'#111111', body:'#333333', muted:'#595959', border:'#b8b8b8', accent:'#111111', onAccent:'#ffffff' },
-      },
-      Clay: {
-        dark:  { canvas:'#171412', card:'#241f1d', ink:'#faf9f5', body:'#b8b0a8', muted:'#8a817a', border:'#4a423e', accent:'#fb923c', onAccent:'#170f0b' },
-        light: { canvas:'#f6f4f1', card:'#ffffff', ink:'#1a1614', body:'#4a4541', muted:'#7d7873', border:'#c4b5a5', accent:'#c2410c', onAccent:'#ffffff' },
-      },
-      Obsidian: {
-        dark:  { canvas:'#0a0a0a', card:'#181818', ink:'#fafafa', body:'#a3a3a3', muted:'#6e6e6e', border:'#4a4a4a', accent:'#f97316', onAccent:'#0a0a0a' },
-        light: { canvas:'#f2f2f2', card:'#ffffff', ink:'#171717', body:'#404040', muted:'#6e6e6e', border:'#a3a3a3', accent:'#c2410c', onAccent:'#ffffff' },
-      },
-      Ember: {
-        dark:  { canvas:'#160c0c', card:'#221414', ink:'#ffffff', body:'#e2bdae', muted:'#a07c71', border:'#4d3330', accent:'#fb923c', onAccent:'#160c0c' },
-        light: { canvas:'#fff5f2', card:'#ffffff', ink:'#1f0f0c', body:'#553a33', muted:'#7a5a50', border:'#eac4b8', accent:'#c2410c', onAccent:'#ffffff' },
-      },
-      Terminal: {
-        dark:  { canvas:'#030703', card:'#0f1f0f', ink:'#ffffff', body:'#a7d4a7', muted:'#5a9a5a', border:'#2a5c2a', accent:'#4ade80', onAccent:'#030703' },
-        light: { canvas:'#f0fdf4', card:'#ffffff', ink:'#052e16', body:'#166534', muted:'#3f6212', border:'#4ade80', accent:'#15803d', onAccent:'#ffffff' },
-      },
-      Slate: {
-        dark:  { canvas:'#0b101a', card:'#151d2c', ink:'#ffffff', body:'#a3b3c9', muted:'#6d819c', border:'#33425c', accent:'#fb923c', onAccent:'#0b101a' },
-        light: { canvas:'#f5f7fa', card:'#ffffff', ink:'#080d15', body:'#2d3748', muted:'#536079', border:'#c8ced6', accent:'#c2410c', onAccent:'#ffffff' },
-      },
-    };
-
-    function getCookie(name){
-      const v = document.cookie.match('(?:^|; )' + name.replace(/([.$?*|{}()[\]\\/+^])/g, '\\\\$1') + '=([^;]*)');
-      return v ? decodeURIComponent(v[1]) : '';
-    }
-    function setCookie(name, value){
-      document.cookie = name + '=' + encodeURIComponent(value) + ';path=/;max-age=31536000;SameSite=Lax';
-    }
-    function hexToRgb(hex){
-      const n = hex.replace('#','');
-      const bigint = parseInt(n, 16);
-      return { r:(bigint>>16)&255, g:(bigint>>8)&255, b:bigint&255 };
-    }
-    function mix(hex, ratio, baseHex){
-      const a = hexToRgb(hex), b = hexToRgb(baseHex);
-      return `rgb(${Math.round(a.r*ratio+b.r*(1-ratio))},${Math.round(a.g*ratio+b.g*(1-ratio))},${Math.round(a.b*ratio+b.b*(1-ratio))})`;
-    }
-    function clamp(n){ return Math.max(0, Math.min(255, Math.round(n))); }
-    function scaleColor(value, scale){
-      if (!value) return value;
-      if (value.startsWith('#')) {
-        const {r,g,b} = hexToRgb(value);
-        return `rgb(${clamp(r*scale)},${clamp(g*scale)},${clamp(b*scale)})`;
-      }
-      if (value.startsWith('rgb')) {
-        const m = value.match(/rgb\((\d+),\s*(\d+),\s*(\d+)\)/);
-        if (m) return `rgb(${clamp(m[1]*scale)},${clamp(m[2]*scale)},${clamp(m[3]*scale)})`;
-      }
-      return value;
-    }
-    function scaleHex(hex, scale){ return scaleColor(hex, scale); }
-    function contrastColor(hex, targetHex, ratio){
-      const a = hexToRgb(hex), b = hexToRgb(targetHex);
-      return `rgb(${Math.round(a.r*(1-ratio)+b.r*ratio)},${Math.round(a.g*(1-ratio)+b.g*ratio)},${Math.round(a.b*(1-ratio)+b.b*ratio)})`;
-    }
-    function applyGlobalAppearance(){
-      const html = document.documentElement;
-      const theme = html.dataset.theme || 'dark';
-      const isDark = theme === 'dark';
-      const presetName = (getCookie('dockliner-preset') || 'slate').toLowerCase();
-      const preset = PRESETS[presetName.charAt(0).toUpperCase() + presetName.slice(1)] || PRESETS.Slate;
-      const p = preset[theme];
-      const font = getCookie('dockliner-font') || "'Fira Code', monospace";
-      const size = getCookie('dockliner-font-size') || '100';
-      const weight = getCookie('dockliner-font-weight') || '400';
-      const boost = getCookie('dockliner-accessibility-boost') || 'none';
-
-      html.style.setProperty('--ui-font-scale', parseFloat(size) / 100);
-      html.style.setProperty('--ui-font-weight', weight);
-      html.style.setProperty('--ui-font-family', font);
-      html.dataset.preset = presetName;
-      html.dataset.accessibilityBoost = boost;
-
-      // Base palette
-      html.style.setProperty('--ink', p.ink);
-      html.style.setProperty('--body', p.body);
-      html.style.setProperty('--muted', p.muted);
-      html.style.setProperty('--muted-soft', isDark ? scaleColor(p.muted, 0.85) : scaleColor(p.muted, 0.85));
-      html.style.setProperty('--canvas', p.canvas);
-      html.style.setProperty('--surface-soft', mix(p.card, 0.85, p.canvas));
-      html.style.setProperty('--surface-card', p.card);
-      html.style.setProperty('--surface-cream-strong', mix(p.border, 0.6, p.card));
-      html.style.setProperty('--surface-dark', p.card);
-      html.style.setProperty('--surface-dark-elevated', mix(p.card, 0.9, p.ink));
-      html.style.setProperty('--surface-dark-soft', mix(p.card, 0.85, p.canvas));
-      html.style.setProperty('--on-dark', isDark ? '#ffffff' : p.ink);
-      html.style.setProperty('--on-dark-soft', isDark ? p.muted : p.body);
-      html.style.setProperty('--hairline', p.border);
-      html.style.setProperty('--hairline-soft', mix(p.border, 0.75, p.canvas));
-      html.style.setProperty('--primary', p.accent);
-      html.style.setProperty('--primary-active', isDark ? scaleColor(p.accent, 1.2) : scaleColor(p.accent, 0.85));
-      html.style.setProperty('--primary-disabled', p.muted);
-      html.style.setProperty('--on-primary', p.onAccent);
-      html.style.setProperty('--accent-amber', p.accent);
-      html.style.setProperty('--logo-accent', p.accent);
-      html.style.setProperty('--logo-text', p.ink);
-      html.style.setProperty('--focus-glow', isDark ? p.accent + '33' : p.accent + '33');
-
-      // Accessibility boost: interpolate text toward target (white in dark, black in light) and strengthen borders
-      const boostMap = { 'none':0, 'mild':0.12, 'strong':0.25, 'max':0.42 };
-      const boostRatio = boostMap[boost] || 0;
-      if (boostRatio) {
-        const target = isDark ? '#ffffff' : '#000000';
-        html.style.setProperty('--ink', contrastColor(p.ink, target, boostRatio));
-        html.style.setProperty('--body', contrastColor(p.body, target, boostRatio * 0.85));
-        html.style.setProperty('--muted', contrastColor(p.muted, target, boostRatio * 0.7));
-        html.style.setProperty('--hairline', contrastColor(p.border, target, isDark ? boostRatio * 0.55 : boostRatio * 0.55));
-      }
-    }
-
     function toggleTheme(checked) {
       const html = document.documentElement;
       html.dataset.theme = checked ? 'light' : 'dark';

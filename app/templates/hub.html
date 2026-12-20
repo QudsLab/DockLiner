@@ -5,8 +5,8 @@
 <h1 class="hero-title">Hub</h1>
 <p class="section-subtitle">Containers, images and logs.</p>
 
-<div class="card" style="margin-bottom:16px;">
-  <h2 class="section-title" style="margin-bottom:12px;">Containers</h2>
+<div class="card" style="margin-bottom:16px;" id="hubContainers" data-live>
+  <h2 class="section-title" style="margin-bottom:12px;">Containers <span class="count-badge">{{ containers|length }}</span></h2>
   {% if containers %}
   <div class="docker-list">
     {% for c in containers %}
@@ -28,7 +28,7 @@
       <div class="docker-actions">
         <button class="btn btn-secondary btn-sm" onclick="viewLogs('{{ c.ID }}')">Logs</button>
         {% if c.State == 'running' %}
-        <button class="btn btn-warning btn-sm" onclick="stopContainer('{{ c.ID }}')">Stop</button>
+        <button class="btn btn-secondary btn-sm" onclick="stopContainer('{{ c.ID }}')">Stop</button>
         {% endif %}
         <button class="btn btn-danger btn-sm" onclick="removeContainer('{{ c.ID }}')">Remove</button>
       </div>
@@ -40,8 +40,8 @@
   {% endif %}
 </div>
 
-<div class="card">
-  <h2 class="section-title" style="margin-bottom:12px;">Images</h2>
+<div class="card" id="hubImages" data-live>
+  <h2 class="section-title" style="margin-bottom:12px;">Images <span class="count-badge">{{ images|length }}</span></h2>
   {% if images %}
   <div class="docker-list">
     {% for i in images %}
@@ -99,11 +99,11 @@ function closeLogModal(){
   hideModal(document.getElementById('log-modal'));
 }
 async function stopContainer(id){
-  showConfirmModal('Stop this container?', 'The container will be stopped.', 'Stop', 'btn-warning', async ()=>{
+  showConfirmModal('Stop this container?', 'The container will be stopped.', 'Stop', 'btn-danger', async ()=>{
     try{
       const r = await fetch('/api/docker/containers/' + encodeURIComponent(id) + '/stop', {method:'POST'});
       if(!r.ok){ const d = await r.json().catch(()=>({})); showToast(d.detail || 'Stop failed', 'error'); }
-      else { showToast('Container stopped', 'success'); location.reload(); }
+      else { showToast('Container stopped', 'success'); softRefresh(); }
     }catch(e){ showToast('Stop failed: ' + e.message, 'error'); }
   });
 }
@@ -112,7 +112,7 @@ async function removeContainer(id){
     try{
       const r = await fetch('/api/docker/containers/' + encodeURIComponent(id), {method:'DELETE'});
       if(!r.ok){ const d = await r.json().catch(()=>({})); showToast(d.detail || 'Remove failed', 'error'); }
-      else { showToast('Container removed', 'success'); location.reload(); }
+      else { showToast('Container removed', 'success'); softRefresh(); }
     }catch(e){ showToast('Remove failed: ' + e.message, 'error'); }
   });
 }
@@ -121,7 +121,7 @@ async function removeImage(id){
     try{
       const r = await fetch('/api/docker/images/' + encodeURIComponent(id), {method:'DELETE'});
       if(!r.ok){ const d = await r.json().catch(()=>({})); showToast(d.detail || 'Remove failed', 'error'); }
-      else { showToast('Image removed', 'success'); location.reload(); }
+      else { showToast('Image removed', 'success'); softRefresh(); }
     }catch(e){ showToast('Remove failed: ' + e.message, 'error'); }
   });
 }
@@ -129,6 +129,7 @@ async function removeImage(id){
 document.getElementById('log-modal').addEventListener('click', e => {
   if(e.target.id === 'log-modal') closeLogModal();
 });
+autoRefresh(15000, () => softRefresh());
 </script>
 
 <style>
@@ -142,8 +143,14 @@ document.getElementById('log-modal').addEventListener('click', e => {
 .status-idle{background:rgba(148,163,184,0.12);color:#94a3b8}
 .status-running{background:rgba(34,197,94,0.12);color:#22c55e}
 .empty{text-align:center;color:var(--muted);padding:24px 0;font-size:14px}
+.count-badge{font-family:var(--font-mono);font-size:13px;color:var(--muted);vertical-align:middle;margin-left:6px}
+.docker-meta{overflow:hidden;text-overflow:ellipsis}
 @media (max-width:900px){
-  .docker-row{grid-template-columns:1fr;align-items:flex-start}
+  .docker-row{grid-template-columns:1fr;align-items:flex-start;gap:10px}
+  .docker-main{min-width:0}
+  .docker-actions{display:grid;grid-template-columns:repeat(auto-fit,minmax(80px,1fr));width:100%}
+  .docker-actions .btn{min-height:40px}
+  #log-modal .modal-box{width:100%;padding:18px}
 }
 </style>
 

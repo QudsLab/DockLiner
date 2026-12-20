@@ -48,7 +48,7 @@ class Project(Base):
         try:
             row = (
                 db.query(OperationLog)
-                .filter(OperationLog.project_id == self.id, OperationLog.op_type == "build")
+                .filter(OperationLog.project_id == self.id, OperationLog.op_type.in_(("build", "deploy", "update")))  # all three build the image
                 .order_by(OperationLog.id.desc())
                 .first()
             )

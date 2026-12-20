@@ -193,6 +193,15 @@ class Settings(BaseSettings):
     PORT_SELECTION: str = "strict"       # strict | auto
     ALLOWED_PORTS: str = "50021,50023,50033,50047,50051,50053,50069,50077,50087,50093,50101,50111,50119,50123"
     MAX_ACCESS_TOKENS: int = 10
+    # Automatic disposal of download garbage: failed/stuck downloads, leftover
+    # zips, older copies of the same repo@ref and git copies of deleted projects.
+    # Never touches anything a project uses.
+    AUTO_CLEANUP: bool = True
+    # Opt-in extras (off by default so nothing you keep on purpose disappears):
+    # remove unused finished downloads older than N days (0 = keep forever) ...
+    DOWNLOAD_RETENTION_DAYS: int = 0
+    # ... and folders in DOWNLOADS_DIR that DockLiner does not track.
+    CLEANUP_UNTRACKED_FOLDERS: bool = False
     SERVICE: str = "dockliner"
     DOCKER_EXECUTABLE: Optional[str] = None
 

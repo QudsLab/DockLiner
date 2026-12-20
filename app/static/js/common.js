@@ -1,10 +1,21 @@
+/* DockLiner shared client helpers.
+ *
+ * - showToast(): stacked toasts that stay clear of the mobile bottom nav.
+ * - softRefresh(): re-fetches the current page and swaps only the elements
+ *   marked [data-live][id], so state updates never flash the whole page.
+ * - autoRefresh(): runs softRefresh on an interval while the tab is visible.
+ * - DLUpdate: DockLiner self-update (check, apply, wait for restart).
+ */
+
 function showToast(message, type='success') {
   const stack = document.getElementById('toastStack') || (() => {
-    const s = document.createElement('div'); s.id='toastStack'; s.className='toast-stack'; document.body.appendChild(s); return s;
+    const s = document.createElement('div'); s.id='toastStack'; s.className='toast-stack';
+    s.setAttribute('role','status'); s.setAttribute('aria-live','polite');
+    document.body.appendChild(s); return s;
   })();
   const t = document.createElement('div'); t.className='toast '+type; t.textContent=message;
   stack.appendChild(t);
-  setTimeout(() => t.remove(), 4000);
+  setTimeout(() => { t.classList.add('toast-out'); setTimeout(() => t.remove(), 250); }, 3800);
 }
 
 function humanSize(bytes){
@@ -13,6 +24,318 @@ function humanSize(bytes){
   let i=0, size=bytes;
   while(size>=1024 && i<units.length-1){ size/=1024; i++; }
   return size.toFixed(1)+' '+units[i];
+}
+
+function escapeHtml(t){
+  return String(t ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+}
+
+function timeAgo(iso){
+  if(!iso) return '';
+  const s = Math.max(0, (Date.now() - new Date(iso).getTime()) / 1000);
+  if(s < 60) return 'just now';
+  if(s < 3600) return Math.floor(s/60) + 'm ago';
+  if(s < 86400) return Math.floor(s/3600) + 'h ago';
+  return Math.floor(s/86400) + 'd ago';
+}
+
+/* Put a button into a busy state while an async task runs. */
+async function withBusy(btn, fn){
+  if(!btn) return fn();
+  if(btn.dataset.busy) return;
+  btn.dataset.busy = '1';
+  btn.classList.add('is-busy');
+  btn.disabled = true;
+  try { return await fn(); }
+  finally { delete btn.dataset.busy; btn.classList.remove('is-busy'); btn.disabled = false; }
+}
+
+/* ---------- Flicker-free refresh ---------- */
+
+let __softRefreshing = null;
+async function softRefresh(){
+  if(__softRefreshing) return __softRefreshing;
+  __softRefreshing = (async () => {
+    try{
+      const r = await fetch(location.href, {headers:{'X-Soft-Refresh':'1'}, credentials:'same-origin', cache:'no-store'});
+      if(r.redirected && !r.url.startsWith(location.origin + location.pathname)){ location.href = r.url; return false; }
+      if(!r.ok) return false;
+      const doc = new DOMParser().parseFromString(await r.text(), 'text/html');
+      const live = document.querySelectorAll('[data-live][id]');
+      if(!live.length) return false;
+      live.forEach(el => {
+        const fresh = doc.getElementById(el.id);
+        if(!fresh){ el.hidden = true; return; }
+        if(fresh.outerHTML === el.outerHTML) return;
+        // Leave a region alone while the user is typing inside it.
+        if(el.contains(document.activeElement) && /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) return;
+        el.replaceWith(document.importNode(fresh, true));
+      });
+      document.dispatchEvent(new CustomEvent('dl:refreshed'));
+      return true;
+    }catch(e){ return false; }
+    finally{ setTimeout(() => { __softRefreshing = null; }, 0); }
+  })();
+  return __softRefreshing;
+}
+
+function autoRefresh(ms, fn){
+  const run = fn || softRefresh;
+  let timer = null;
+  const tick = () => { if(document.visibilityState === 'visible') run(); };
+  const start = () => { if(!timer) timer = setInterval(tick, ms); };
+  const stop = () => { clearInterval(timer); timer = null; };
+  document.addEventListener('visibilitychange', () => {
+    if(document.visibilityState === 'visible'){ run(); start(); } else stop();
+  });
+  start();
+  return stop;
+}
+
+/* Wait for an op-log stream (build/deploy/update) to finish. Resolves with the final
+ * status. Survives dropped connections: it resumes where it left off while the
+ * server still reports the operation as running. */
+function watchOperation(pid, opKey, onLine){
+  return new Promise(resolve => {
+    let done = false, lastId = 0, failures = 0, es = null;
+    const statusOf = async () => {
+      try{ return (await (await fetch('/api/projects/'+pid+'/operations/'+opKey, {cache:'no-store'})).json()).status || 'unknown'; }
+      catch(e){ return 'unknown'; }
+    };
+    const finish = async () => {
+      if(done) return; done = true; if(es) es.close();
+      resolve(await statusOf());
+    };
+    const open = () => {
+      es = new EventSource('/api/projects/'+pid+'/op-log?op_key='+encodeURIComponent(opKey)+'&last_id='+lastId);
+      es.onmessage = e => {
+        const id = parseInt(e.lastEventId, 10);
+        if(id > lastId) lastId = id;
+        const d = JSON.parse(e.data);
+        if(onLine && d.line) onLine(d.line, d.status);
+        if(d.done) finish();
+      };
+      es.onerror = async () => {
+        es.close();
+        if(done) return;
+        const st = await statusOf();
+        if(st === 'running' || (st === 'unknown' && ++failures <= 20)) setTimeout(() => { if(!done) open(); }, 2000);
+        else finish();
+      };
+    };
+    open();
+  });
+}
+
+/* ---------- DockLiner self update ---------- */
+
+const DLUpdate = (() => {
+  const CACHE_KEY = 'dl-update-check';
+  const CACHE_MS = 30 * 60 * 1000;
+  let last = null;
+
+  function readCache(){
+    try{
+      const c = JSON.parse(localStorage.getItem(CACHE_KEY) || 'null');
+      if(c && Date.now() - c.at < CACHE_MS) return c.data;
+    }catch(e){}
+    return null;
+  }
+  function writeCache(data){
+    try{ localStorage.setItem(CACHE_KEY, JSON.stringify({at:Date.now(), data})); }catch(e){}
+  }
+
+  async function check(force){
+    if(!force){ const c = readCache(); if(c){ last = c; markNav(c); return c; } }
+    const r = await fetch('/api/system/update/check' + (force ? '?fetch=true' : ''), {cache:'no-store'});
+    if(!r.ok) throw new Error('check failed');
+    last = await r.json();
+    writeCache(last);
+    markNav(last);
+    return last;
+  }
+
+  function markNav(info){
+    const has = !!(info && info.update_available);
+    document.querySelectorAll('[data-update-dot]').forEach(el => el.hidden = !has);
+    ['updateChip', 'updateChipMobile'].forEach(id => {
+      const chip = document.getElementById(id);
+      if(!chip) return;
+      chip.hidden = !has;
+      const count = chip.querySelector('[data-count]');
+      if(has && count) count.textContent = '(' + info.behind + ')';
+    });
+  }
+
+  const $ = id => document.getElementById(id);
+
+  function setStep(text, kind){
+    const el = $('upd-step');
+    if(el){ el.textContent = text; el.className = 'upd-step ' + (kind || ''); }
+  }
+  function renderLog(lines){
+    const box = $('upd-log');
+    if(!box) return;
+    box.textContent = (lines || []).join('\n');
+    box.hidden = !lines || !lines.length;
+    box.scrollTop = box.scrollHeight;
+  }
+
+  function open(info){
+    info = info || last;
+    const m = $('update-modal');
+    if(!m) return;
+    const list = $('upd-commits');
+    const meta = $('upd-meta');
+    const warn = $('upd-warn');
+    renderLog([]);
+    $('upd-run').hidden = false;
+    $('upd-run').disabled = false;
+    $('upd-close').disabled = false;
+    $('upd-progress').hidden = true;
+    if(!info){ setStep('Checking for updates...'); }
+    else if(info.git === false){
+      setStep(info.message || 'Self update is unavailable.', 'error');
+      $('upd-run').hidden = true;
+    } else if(!info.update_available){
+      setStep('DockLiner is up to date (' + (info.commit || '') + ').', 'ok');
+      $('upd-run').hidden = true;
+    } else {
+      setStep(info.behind + ' new commit' + (info.behind === 1 ? '' : 's') + ' on ' + info.upstream);
+    }
+    if(meta) meta.textContent = info && info.git ? ('Current ' + (info.commit || '?') + (info.remote_commit ? ' → latest ' + info.remote_commit : '')) : '';
+    if(list){
+      list.innerHTML = (info && info.commits || []).map(c =>
+        `<li><code>${escapeHtml(c.sha)}</code><span>${escapeHtml(c.subject)}</span><time>${escapeHtml(timeAgo(c.date))}</time></li>`
+      ).join('');
+      list.hidden = !(info && info.commits && info.commits.length);
+    }
+    if(warn){
+      const notes = [];
+      if(info && info.dirty_files && info.dirty_files.length) notes.push('Local edits to ' + info.dirty_files.length + ' file(s) are kept (your .env is always preserved).');
+      if(info && info.requirements_changed) notes.push('New Python dependencies will be installed first.');
+      if(info && info.fetch_error) notes.push('Could not reach the remote: ' + info.fetch_error);
+      warn.innerHTML = notes.map(n => '<div>' + escapeHtml(n) + '</div>').join('');
+      warn.hidden = !notes.length;
+    }
+    m.classList.add('active');
+    m.style.display = 'flex';
+  }
+
+  function close(){
+    const m = $('update-modal');
+    if(!m || $('upd-close').disabled) return;
+    m.classList.remove('active');
+    m.style.display = 'none';
+  }
+
+  async function checkAndOpen(){
+    open(null);
+    try{ open(await check(true)); }
+    catch(e){ setStep('Could not check for updates.', 'error'); }
+  }
+
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+  // Resolves true once the server restarted (new boot_id). With watchUpdate, also
+  // follows the update status so a failure after the hand-off is reported (it
+  // resolves to {error, log}) instead of waiting for a restart that won't come.
+  async function waitForRestart(oldBoot, timeoutMs, watchUpdate){
+    const end = Date.now() + (timeoutMs || 180000);
+    let sawDown = false;
+    while(Date.now() < end){
+      await sleep(1500);
+      try{
+        const r = await fetch('/api/ping', {cache:'no-store'});
+        if(r.ok){
+          const d = await r.json();
+          if(d.boot_id && d.boot_id !== oldBoot) return true;
+          if(watchUpdate){
+            const st = await (await fetch('/api/system/update/status', {cache:'no-store'})).json();
+            renderLog(st.log);
+            if(st.state === 'error') return {error: st.error || 'Update failed', log: st.log};
+          }
+        } else sawDown = true;
+      }catch(e){ sawDown = true; }
+      setStep(sawDown ? 'Restarting DockLiner...' : 'Applying update...');
+    }
+    return false;
+  }
+
+  async function run(){
+    const runBtn = $('upd-run'), closeBtn = $('upd-close');
+    runBtn.disabled = true; closeBtn.disabled = true;
+    $('upd-progress').hidden = false;
+    setStep('Starting update...');
+    let bootId = null;
+    try{
+      const r = await fetch('/api/system/update', {method:'POST'});
+      const d = await r.json().catch(() => ({}));
+      if(!r.ok) throw new Error(d.detail || 'Update could not start');
+      bootId = d.boot_id;
+    }catch(e){
+      setStep(e.message, 'error'); runBtn.disabled = false; closeBtn.disabled = false; $('upd-progress').hidden = true; return;
+    }
+
+    // Follow progress until the old process hands off or fails.
+    for(let i = 0; i < 600; i++){
+      await sleep(1000);
+      let st;
+      try{ st = await (await fetch('/api/system/update/status', {cache:'no-store'})).json(); }
+      catch(e){ break; }  // server went down: it is restarting
+      renderLog(st.log);
+      if(st.boot_id && st.boot_id !== bootId) break;
+      if(st.state === 'error'){
+        setStep(st.error || 'Update failed', 'error');
+        $('upd-progress').hidden = true; closeBtn.disabled = false; runBtn.disabled = false;
+        return;
+      }
+      if(st.state === 'done' && st.result === 'up_to_date'){
+        setStep('Already up to date.', 'ok'); $('upd-progress').hidden = true; closeBtn.disabled = false; runBtn.hidden = true;
+        return;
+      }
+      if(st.state === 'restarting' || st.state === 'applied'){ setStep('Applying update...'); break; }
+      setStep((st.log && st.log.length ? st.log[st.log.length-1].replace(/^\S+\s/, '') : 'Working...'));
+    }
+
+    const ok = await waitForRestart(bootId, 180000, true);
+    if(ok && ok.error){
+      setStep(ok.error, 'error');
+      $('upd-progress').hidden = true; closeBtn.disabled = false; runBtn.disabled = false;
+      return;
+    }
+    if(!ok){
+      setStep('DockLiner did not come back within 3 minutes. Check the server logs.', 'error');
+      $('upd-progress').hidden = true; closeBtn.disabled = false;
+      return;
+    }
+    try{
+      const st = await (await fetch('/api/system/update/status', {cache:'no-store'})).json();
+      renderLog(st.log);
+    }catch(e){}
+    try{ localStorage.removeItem(CACHE_KEY); }catch(e){}
+    setStep('Updated. Loading the new version...', 'ok');
+    await sleep(600);
+    location.reload();
+  }
+
+  /* Restart without updating (used by Settings). */
+  async function restart(){
+    let boot = null;
+    try{ boot = (await (await fetch('/api/ping', {cache:'no-store'})).json()).boot_id; }catch(e){}
+    const r = await fetch('/api/system/restart', {method:'POST'});
+    if(!r.ok){ const d = await r.json().catch(()=>({})); showToast(d.detail || 'Restart failed', 'error'); return; }
+    showToast('Restarting DockLiner...', 'success');
+    if(await waitForRestart(boot, 90000)) location.reload();
+    else showToast('Server has not come back yet', 'error');
+  }
+
+  return { check, open: checkAndOpen, close, run, restart, markNav, waitForRestart };
+})();
+
+// Background check once per page load (cached for 30 min). Skipped on login.
+if(location.pathname !== '/login'){
+  window.addEventListener('load', () => { setTimeout(() => DLUpdate.check(false).catch(() => {}), 1500); });
 }
 
 // Error reporter: only on authenticated pages (skip login page)

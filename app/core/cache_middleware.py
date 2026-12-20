@@ -9,4 +9,8 @@ class NoCacheHTMLMiddleware(BaseHTTPMiddleware):
             response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
             response.headers["Pragma"] = "no-cache"
             response.headers["Expires"] = "0"
+        elif request.url.path.startswith("/static/") and "cache-control" not in response.headers:
+            # Revalidate on every use (an unchanged file is a tiny 304), so after an
+            # upgrade browsers pick up new JS/CSS without a hard refresh.
+            response.headers["Cache-Control"] = "no-cache"
         return response

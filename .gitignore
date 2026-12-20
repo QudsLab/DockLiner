@@ -16,3 +16,7 @@ proposal-live-logs-v2.md
 proposal-live-logs.md
 proposal-project-detail-redesign.md
 why_stuck.log
+/logs/
+/backups
+/.dockliner_secret
+/.env.restore

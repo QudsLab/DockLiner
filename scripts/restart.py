@@ -1,34 +1,130 @@
+"""Full restart of a DockLiner process started with `python main.py`.
+
+Usage: python scripts/restart.py <server-pid>
+
+<server-pid> is the uvicorn worker. With reload=True its parent is the
+reloader running main.py, so the whole tree (reloader + worker) is stopped
+before a fresh main.py is launched.
+"""
+import json
 import os
+import signal
 import sys
 import time
 import subprocess
-import psutil
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-OWN_PID = int(sys.argv[1]) if len(sys.argv) > 1 else os.getpid()
+TARGET_PID = int(sys.argv[1]) if len(sys.argv) > 1 else 0
+SELF_PID = os.getpid()
 
-time.sleep(1)
 
-for p in psutil.process_iter(['pid', 'name', 'cmdline', 'cwd']):
+# --- process table (psutil when installed, otherwise /proc or CIM) ---------------
+
+def _table():
+    """{pid: (ppid, cmdline)} for all processes."""
     try:
-        if p.info['pid'] == OWN_PID:
+        import psutil
+        out = {}
+        for p in psutil.process_iter(["pid", "ppid", "cmdline"]):
+            out[p.info["pid"]] = (p.info["ppid"] or 0, " ".join(p.info["cmdline"] or []))
+        return out
+    except ImportError:
+        pass
+    out = {}
+    if os.name == "nt":
+        ps = ("Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,CommandLine"
+              " | ConvertTo-Json -Compress")
+        r = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", ps],
+                           capture_output=True, text=True, timeout=60)
+        for row in json.loads(r.stdout or "[]"):
+            out[int(row["ProcessId"])] = (int(row["ParentProcessId"] or 0), row.get("CommandLine") or "")
+        return out
+    for d in os.listdir("/proc"):
+        if not d.isdigit():
             continue
-        cmd = ' '.join(p.info.get('cmdline') or [])
-        cwd = p.info.get('cwd') or ''
-        if (p.info['name'] in ('python.exe', 'pythonw.exe', 'python')
-                and (ROOT in cwd or 'main.py' in cmd or 'DockLiner' in cwd)):
-            try:
-                psutil.Process(p.info['pid']).kill()
-            except Exception:
-                pass
+        try:
+            with open(f"/proc/{d}/stat") as f:
+                ppid = int(f.read().rsplit(")", 1)[1].split()[1])
+            with open(f"/proc/{d}/cmdline", "rb") as f:
+                cmd = f.read().replace(b"\0", b" ").decode(errors="replace")
+            out[int(d)] = (ppid, cmd)
+        except (OSError, ValueError, IndexError):
+            continue
+    return out
+
+
+def _alive(pid):
+    try:
+        import psutil
+        return psutil.pid_exists(pid) and psutil.Process(pid).status() != "zombie"
+    except ImportError:
+        pass
+    except Exception:
+        return False
+    if os.name == "nt":
+        r = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/NH"], capture_output=True, text=True)
+        return str(pid) in r.stdout
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
+
+
+def _kill(pid, force=False):
+    try:
+        if os.name == "nt":
+            subprocess.run(["taskkill", "/PID", str(pid)] + (["/F"] if force else []),
+                           capture_output=True, timeout=30)
+        else:
+            os.kill(pid, signal.SIGKILL if force else signal.SIGTERM)
     except Exception:
         pass
 
-subprocess.Popen(
-    [sys.executable, os.path.join(ROOT, 'main.py')],
-    cwd=ROOT,
-    stdout=subprocess.DEVNULL,
-    stderr=subprocess.DEVNULL,
-    start_new_session=True,
-    creationflags=getattr(subprocess, 'CREATE_NEW_PROCESS_GROUP', 0) | getattr(subprocess, 'DETACHED_PROCESS', 0) if os.name == 'nt' else 0,
-)
+
+time.sleep(1)
+
+victims = []
+table = {}
+if TARGET_PID:
+    table = _table()
+    if TARGET_PID in table:
+        root = TARGET_PID
+        parent = table[TARGET_PID][0]
+        if parent in table and "main.py" in table[parent][1]:
+            root = parent  # the reloader running main.py
+        victims = [root]
+        frontier = [root]
+        while frontier:  # all descendants
+            kids = [pid for pid, (ppid, _c) in table.items() if ppid in frontier and pid not in victims]
+            victims += kids
+            frontier = kids
+
+# Never stop this script, or the update helper if that is what started it (when the
+# Restart button runs this script, its parent is the server worker: that one goes).
+spare = {SELF_PID}
+if TARGET_PID and "self_update.py" in table.get(os.getppid(), (0, ""))[1]:
+    spare.add(os.getppid())
+victims = [pid for pid in victims if pid not in spare]
+for pid in victims:
+    _kill(pid)
+deadline = time.time() + 8
+while time.time() < deadline and any(_alive(pid) for pid in victims):
+    time.sleep(0.5)
+for pid in victims:
+    if _alive(pid):
+        _kill(pid, force=True)
+time.sleep(0.5)
+
+# Keep the new server's output (startup errors included) in logs/dockliner.out.
+os.makedirs(os.path.join(ROOT, "logs"), exist_ok=True)
+out = open(os.path.join(ROOT, "logs", "dockliner.out"), "ab")
+kwargs = {"cwd": ROOT, "stdout": out, "stderr": subprocess.STDOUT, "stdin": subprocess.DEVNULL}
+if os.name == "nt":
+    # A hidden console (not DETACHED_PROCESS): with no console at all, every docker/git
+    # command the server runs would open its own visible window, and closing one
+    # kills that step (exit 0xc000013a).
+    kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW
+else:
+    kwargs["start_new_session"] = True
+subprocess.Popen([sys.executable, os.path.join(ROOT, "main.py")], **kwargs)

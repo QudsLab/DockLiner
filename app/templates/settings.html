@@ -128,7 +128,7 @@
 
 <!-- Access Tokens -->
 <div class="settings-view" data-view="tokens" id="tokens">
-  <div class="card">
+  <div class="card" id="tokensCard" data-live>
     <h2 class="section-title">Access Tokens</h2>
     <form id="tokenForm" action="/api/tokens/web" method="POST" style="margin-top:12px;">
       <div class="form-row">
@@ -148,7 +148,7 @@
       <thead><tr><th>Name</th><th>Provider</th><th>Created</th><th>Status</th><th>Actions</th></tr></thead>
       <tbody>
       {% for t in tokens %}
-        <tr data-token-id="{{ t.id }}"><td>{{ t.name }}</td><td>GitHub</td><td>{{ t.created_at.strftime('%Y-%m-%d %H:%M') }}</td><td class="token-status">—</td><td><button type="button" class="btn btn-secondary btn-sm" onclick="testToken({{ t.id }},this)">Test</button> <button type="button" class="btn btn-danger btn-sm" onclick="if(typeof confirmDeleteToken==='function'){confirmDeleteToken({{ t.id }})}else{showConfirmModal('Delete token?', 'This token will be removed permanently.', 'Delete', 'btn-danger', ()=>{ fetch('/api/tokens/{{ t.id }}',{method:'DELETE'}).then(()=>location.reload()); });}">Delete</button></td></tr>
+        <tr data-token-id="{{ t.id }}"><td>{{ t.name }}</td><td>GitHub</td><td>{{ t.created_at.strftime('%Y-%m-%d %H:%M') }}</td><td class="token-status">—</td><td><button type="button" class="btn btn-secondary btn-sm" onclick="testToken({{ t.id }},this)">Test</button> <button type="button" class="btn btn-danger btn-sm" onclick="if(typeof confirmDeleteToken==='function'){confirmDeleteToken({{ t.id }})}else{showConfirmModal('Delete token?', 'This token will be removed permanently.', 'Delete', 'btn-danger', ()=>{ fetch('/api/tokens/{{ t.id }}',{method:'DELETE'}).then(()=>softRefresh()); });}">Delete</button></td></tr>
       {% endfor %}
       </tbody>
     </table>
@@ -158,36 +158,52 @@
 
 <!-- System / Update / About -->
 <div class="settings-view" data-view="system" id="system">
-  <div class="card" id="system">
-    <h2 class="section-title">System</h2>
-    <div class="grid grid-3">
-      <div class="card">
-        <label style="font-size:11px;text-transform:uppercase;letter-spacing:0.8px;color:var(--muted);">Current</label>
-        <div id="version-current" style="font-size:28px;font-family:var(--ui-font-family,var(--font-display));color:var(--ink);margin-top:6px;">{{ version.current or '-' }}</div>
+  <div class="card">
+    <h2 class="section-title">System &amp; Updates</h2>
+    <div class="sys-grid">
+      <div class="sys-tile">
+        <label>Version</label>
+        <div class="sys-value">{{ app_version or '-' }}</div>
+        <div class="sys-sub">{% if git_info.git %}{{ git_info.branch }} @ <code>{{ git_info.commit }}</code>{% else %}not a git install{% endif %}</div>
       </div>
-      <div class="card">
-        <label style="font-size:11px;text-transform:uppercase;letter-spacing:0.8px;color:var(--muted);">Latest</label>
-        <div id="version-latest" style="font-size:28px;font-family:var(--ui-font-family,var(--font-display));color:var(--ink);margin-top:6px;">{{ version.latest or '-' }}</div>
+      <div class="sys-tile">
+        <label>Installed commit</label>
+        <div class="sys-value sys-commit" title="{{ git_info.commit_subject or '' }}">{{ git_info.commit_subject or '-' }}</div>
+        <div class="sys-sub" id="sys-commit-date" data-date="{{ git_info.commit_date or '' }}">{{ git_info.commit_date or '' }}</div>
       </div>
-      <div class="card">
-        <label style="font-size:11px;text-transform:uppercase;letter-spacing:0.8px;color:var(--muted);">Update</label>
-        <div id="version-status" style="font-size:28px;font-family:var(--ui-font-family,var(--font-display));color:var(--ink);margin-top:6px;">
-          {% if version.has_update %}<span style="color:var(--primary);">Available</span>
-          {% else %}<span style="color:var(--muted);">Up to date</span>
-          {% endif %}
-        </div>
+      <div class="sys-tile">
+        <label>Updates</label>
+        <div class="sys-value" id="sys-update-status"><span style="color:var(--muted)">Checking...</span></div>
+        <div class="sys-sub" id="sys-update-sub"></div>
       </div>
     </div>
-    <div id="version-release" style="margin-top:12px;{% if not version.url %}display:none;{% endif %}">
-      <a id="version-url" class="btn btn-secondary" href="{{ version.url }}" target="_blank">View Release</a>
+    <div class="sys-actions">
+      <button class="btn btn-primary" id="sysUpdateBtn" onclick="DLUpdate.open()"><span class="material-symbols-outlined">system_update_alt</span>Check &amp; update</button>
+      <button class="btn btn-secondary" id="sysRestartBtn" onclick="confirmRestart(this)"><span class="material-symbols-outlined">restart_alt</span>Restart DockLiner</button>
+      <a class="btn btn-secondary" href="https://github.com/QudsLab/DockLiner" target="_blank" rel="noopener"><span class="material-symbols-outlined">open_in_new</span>GitHub</a>
     </div>
-    <hr style="border:none;border-top:1px solid var(--hairline);margin:24px 0;">
-    <p style="color:var(--muted);font-size:13px;">DockLiner — lightweight deployment manager. GitHub: <a href="https://github.com/QudsLab/DockLiner" target="_blank" class="btn btn-secondary btn-sm" style="text-decoration:none;">QudsLab/DockLiner</a></p>
-    <div style="margin-top:16px;">
-      <button class="btn btn-ghost btn-sm" onclick="showLogoutModal()">Logout</button>
-    </div>
+    <p class="sys-note">Updates pull the latest commit with git, install any new Python packages, keep your <code>.env</code> and local edits, then restart in place. The page reconnects by itself.</p>
+    <hr style="border:none;border-top:1px solid var(--hairline);margin:20px 0;">
+    <button class="btn btn-ghost btn-sm" onclick="showLogoutModal()"><span class="material-symbols-outlined">logout</span>Logout</button>
   </div>
 </div>
+<style>
+.sys-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin-top:12px}
+.sys-tile{background:var(--surface-soft);border:1px solid var(--hairline);border-radius:var(--radius-lg);padding:14px;min-width:0}
+.sys-tile label{font-size:11px;text-transform:uppercase;letter-spacing:.8px;color:var(--muted)}
+.sys-value{font-size:20px;color:var(--ink);margin-top:6px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sys-commit{font-size:14px}
+.sys-sub{font-size:12px;color:var(--muted);margin-top:4px}
+.sys-sub code{color:var(--primary)}
+.sys-actions{display:flex;gap:10px;flex-wrap:wrap;margin-top:16px}
+.sys-note{color:var(--muted);font-size:12px;margin:12px 0 0;line-height:1.6}
+@media (max-width:768px){
+  .sys-grid{grid-template-columns:1fr}
+  .sys-actions{display:grid;grid-template-columns:1fr 1fr}
+  .sys-actions .btn:first-child{grid-column:1 / -1}
+  .sys-actions .btn{min-height:44px}
+}
+</style>
 
 <!-- Database Migrations -->
 <div class="settings-view" data-view="migrations" id="migrations">
@@ -229,7 +245,8 @@ function createToken(form){
       const d = await r.json().catch(() => ({}));
       if(r.ok){
         statusEl.innerHTML = '<span style="color:var(--success)">Token saved. Click <strong>Test</strong> next to it to verify.</span>';
-        setTimeout(() => location.reload(), 600);
+        form.reset();
+        setTimeout(() => softRefresh(), 300);
       } else {
         statusEl.innerHTML = `<span style="color:var(--error)">${escapeHtml(d.detail || 'Failed to save token')}</span>`;
       }
@@ -322,22 +339,30 @@ loadAppearance();
 loadMigrations();
 refreshVersion();
 
-function refreshVersion(){
-  fetch('/api/version')
-    .then(r => r.json())
-    .then(v => {
-      const cur = document.getElementById('version-current');
-      const lat = document.getElementById('version-latest');
-      const st = document.getElementById('version-status');
-      const rel = document.getElementById('version-release');
-      const url = document.getElementById('version-url');
-      if (cur) cur.textContent = v.current || '-';
-      if (lat) lat.textContent = v.latest || '-';
-      if (st) st.innerHTML = v.has_update ? '<span style="color:var(--primary);">Available</span>' : '<span style="color:var(--muted);">Up to date</span>';
-      if (rel) rel.style.display = v.url ? 'block' : 'none';
-      if (url) { url.href = v.url || '#'; }
-    })
-    .catch(()=>{});
+function refreshVersion(force){
+  const st = document.getElementById('sys-update-status');
+  const sub = document.getElementById('sys-update-sub');
+  const d = document.getElementById('sys-commit-date');
+  if(d && d.dataset.date) d.textContent = new Date(d.dataset.date).toLocaleString() + ' (' + timeAgo(d.dataset.date) + ')';
+  if(!st) return;
+  DLUpdate.check(!!force).then(info => {
+    if(info.git === false){
+      st.innerHTML = '<span style="color:var(--muted)">Unavailable</span>';
+      sub.textContent = 'Not installed from git';
+    } else if(info.update_available){
+      st.innerHTML = '<span style="color:var(--primary)">' + info.behind + ' update' + (info.behind === 1 ? '' : 's') + ' ready</span>';
+      sub.textContent = 'Latest: ' + (info.remote_commit || '');
+      document.getElementById('sysUpdateBtn').lastChild.textContent = 'Update now';
+    } else {
+      st.innerHTML = '<span style="color:var(--success)">Up to date</span>';
+      sub.textContent = info.checked_at ? 'Checked ' + timeAgo(info.checked_at) : '';
+    }
+    if(info.fetch_error) sub.textContent = 'Could not reach GitHub';
+  }).catch(() => { st.innerHTML = '<span style="color:var(--muted)">Check failed</span>'; });
+}
+
+function confirmRestart(btn){
+  showConfirmModal('Restart DockLiner?', 'The web UI will be unavailable for a few seconds. Running projects are not affected.', 'Restart', 'btn-primary', () => withBusy(btn, () => DLUpdate.restart()));
 }
 
 // ---- Custom modals for daemon control ----
@@ -345,7 +370,7 @@ function refreshVersion(){
 
 function confirmDeleteToken(id){
   showConfirmModal('Delete token?', 'This token will be removed permanently.', 'Delete', 'btn-danger', ()=>{
-    fetch('/api/tokens/'+id,{method:'DELETE'}).then(()=>location.reload());
+    fetch('/api/tokens/'+id,{method:'DELETE'}).then(r=>{ showToast(r.ok?'Token deleted':'Delete failed', r.ok?'success':'error'); softRefresh(); });
   });
 }
 function showLogoutModal(){
@@ -431,4 +456,5 @@ function escapeHtml(s){
 
 // ---- Custom modals for daemon control ----
 // NOTE: Docker daemon controls moved to Dashboard; no daemon UI in Settings anymore.
+</script>
 {% endblock %}

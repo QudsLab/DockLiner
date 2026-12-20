@@ -1,16 +1,94 @@
+import base64
+import hashlib
+import json
 import os
 import shutil
 import subprocess
 import uuid
 import threading
 from pathlib import Path
-from typing import Optional, Callable
+from typing import Optional, Callable, Dict, Any
 from urllib.parse import urlparse
 from app.core.config import settings
 from app.services.dockliner_service import DockLinerService
 from app.services.github_download_service import GitHubDownloadService
 from app.models.project import Deployment, Download, AccessToken, OperationLog
 from app.core.db import SessionLocal
+
+def _human_size(num) -> str:
+    size = float(num or 0)
+    for unit in ("B", "KB", "MB", "GB"):
+        if size < 1024 or unit == "GB":
+            return f"{size:.1f} {unit}"
+        size /= 1024
+    return f"{size:.1f} GB"
+
+
+# Written into each deploy_path: which files came from the source, so syncs can
+# copy only what changed and delete only files the source removed (never data
+# the app itself wrote there, such as bind-mounted volumes).
+MANIFEST_NAME = ".dockliner-manifest.json"
+SKIP_DIRS = {".git"}
+
+
+def _sha1(path: Path) -> str:
+    h = hashlib.sha1()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _write_if_changed(path: Path, text: str) -> bool:
+    """Write only when the content differs, so unchanged files keep their mtime."""
+    data = text.encode("utf-8")
+    try:
+        if path.read_bytes() == data:
+            return False
+    except OSError:
+        pass
+    path.write_bytes(data)
+    return True
+
+
+# What was last deployed successfully, per project: a fingerprint of the deploy
+# inputs (source files, edited compose/.env/Dockerfile, commands). Kept outside the
+# deploy folder so it never ends up in a Docker build context.
+_DEPLOY_STATE_LOCK = threading.Lock()
+
+
+def _deploy_state_file() -> Path:
+    return Path(settings.LOGS_DIR) / "deploy_state.json"
+
+
+# One build/deploy/update/pull per project at a time. Two at once (Projects list +
+# project page, two tabs, a double click) would race on the same files and on
+# `docker compose up`, leaving half-recreated containers behind.
+_ACTIVE_LOCK = threading.Lock()
+_ACTIVE: Dict[int, str] = {}
+
+
+def claim_project(pid: int, what: str) -> Optional[str]:
+    """Reserve the project; returns what is already running if it is busy."""
+    with _ACTIVE_LOCK:
+        if pid in _ACTIVE:
+            return _ACTIVE[pid]
+        _ACTIVE[pid] = what
+        return None
+
+
+def release_project(pid: int) -> None:
+    with _ACTIVE_LOCK:
+        _ACTIVE.pop(pid, None)
+
+
+def run_claimed(pid: int, fn, *args) -> None:
+    """Thread target: run fn(*args) and free the project afterwards, whatever happens."""
+    try:
+        fn(*args)
+    finally:
+        release_project(pid)
+
 
 class DeployService:
     DEBUG = True  # always keep verbose debug logs for deployments
@@ -67,6 +145,213 @@ class DeployService:
             db.close()
 
     @staticmethod
+    def refresh_github_source(project, token: Optional[str] = None, log: Optional[Callable[[str], None]] = None) -> str:
+        """Download the latest snapshot of the project's repo/ref and point the project at it.
+
+        The previous snapshot folder is removed when no other project uses it, so
+        repeated pulls don't pile up stale copies in downloads/.
+        """
+        from app.models.project import Project
+        say = log or (lambda _m: None)
+        owner, repo = DeployService._parse_github_url(project.github_repo_url)
+        if not owner or not repo:
+            raise RuntimeError(f"invalid github repo url: {project.github_repo_url}")
+        ref = project.branch or project.release_tag or "main"
+        db = SessionLocal()
+        try:
+            token_id = project.token_id
+            if not token_id:
+                tok = db.query(AccessToken).first()
+                token_id = tok.id if tok else None
+            say(f"[PULL] downloading latest {owner}/{repo}@{ref} ...")
+            dl = GitHubDownloadService.create_download(db, token_id or 0, owner, repo, ref)
+            try:
+                GitHubDownloadService.start_download(dl, token or "", db=db)
+            except Exception as e:
+                dl.status = "error"
+                dl.error_message = str(e)
+                db.commit()
+                raise RuntimeError(f"download failed: {e}")
+            if not dl.extracted_path or not Path(dl.extracted_path).exists():
+                raise RuntimeError("github source download missing")
+
+            old_path = project.source_path
+            row = db.query(Project).filter(Project.id == project.id).first()
+            if row:
+                row.source_path = dl.extracted_path
+            db.commit()
+            project.source_path = dl.extracted_path
+            say(f"[PULL] snapshot ready ({_human_size(dl.size_bytes)})")
+
+            # Drop the old snapshot if nobody else references it.
+            if old_path and old_path != dl.extracted_path:
+                in_use = db.query(Project).filter(Project.source_path == old_path).count()
+                if not in_use:
+                    for old in db.query(Download).filter(Download.extracted_path == old_path).all():
+                        db.delete(old)
+                    db.commit()
+                    shutil.rmtree(old_path, ignore_errors=True)
+            return str(dl.extracted_path)
+        finally:
+            db.close()
+
+    # ---------- incremental GitHub source (git) ----------
+
+    @staticmethod
+    def _git_env(token: Optional[str]) -> dict:
+        """Auth for private repos via env-provided config, so the token never lands
+        in .git/config or on the command line (visible in `ps`)."""
+        env = os.environ.copy()
+        env["GIT_TERMINAL_PROMPT"] = "0"
+        env["GCM_INTERACTIVE"] = "never"
+        # Never use stored credentials (Windows Credential Manager, macOS keychain, ...):
+        # DockLiner runs without a console, so a helper can only fail or hang.
+        config = [("credential.helper", "")]
+        if token:
+            basic = base64.b64encode(f"x-access-token:{token}".encode()).decode()
+            config.append(("http.https://github.com/.extraheader", f"AUTHORIZATION: basic {basic}"))
+        env["GIT_CONFIG_COUNT"] = str(len(config))
+        for i, (key, value) in enumerate(config):
+            env[f"GIT_CONFIG_KEY_{i}"] = key
+            env[f"GIT_CONFIG_VALUE_{i}"] = value
+        return env
+
+    @staticmethod
+    def _set_source_path(project, new_path: str) -> None:
+        """Point the project at a new source folder and drop the old download snapshot
+        if nothing else uses it."""
+        from app.models.project import Project
+        old_path = project.source_path
+        if old_path == new_path:
+            return
+        db = SessionLocal()
+        try:
+            row = db.query(Project).filter(Project.id == project.id).first()
+            if row:
+                row.source_path = new_path
+            db.commit()
+            project.source_path = new_path
+            if old_path:
+                in_use = db.query(Project).filter(Project.source_path == old_path).count()
+                root = Path(settings.DOWNLOADS_DIR).resolve()
+                try:
+                    old_resolved = Path(old_path).resolve()
+                except OSError:
+                    old_resolved = None
+                if not in_use and old_resolved and root in old_resolved.parents:
+                    for old in db.query(Download).filter(Download.extracted_path == old_path).all():
+                        db.delete(old)
+                    db.commit()
+                    shutil.rmtree(old_path, ignore_errors=True)
+        finally:
+            db.close()
+
+    @staticmethod
+    def git_pull_source(project, token: Optional[str], say: Callable[[str], None]) -> Dict[str, Any]:
+        """Keep a shallow git checkout per project; fetch only new commits.
+
+        Returns {"changed": bool, "from": sha, "to": sha}.
+        """
+        owner, repo = DeployService._parse_github_url(project.github_repo_url)
+        if not owner or not repo:
+            raise RuntimeError(f"invalid github repo url: {project.github_repo_url}")
+        ref = project.branch or project.release_tag or "main"
+        # Absolute: git runs with other working folders, so a relative path would land elsewhere.
+        gdir = (Path(settings.DOWNLOADS_DIR) / "_git" / f"{project.id}_{owner}_{repo}").resolve()
+        envs = [DeployService._git_env(token)]
+        if token:
+            envs.append(DeployService._git_env(None))  # public repo + rejected/expired token
+        env = envs[0]
+
+        def git(*args, cwd=None, timeout=600):
+            r = subprocess.run(["git", *args], cwd=str(cwd or gdir), env=env, capture_output=True,
+                               text=True, encoding="utf-8", errors="replace", timeout=timeout)
+            if r.returncode != 0:
+                raise RuntimeError((r.stderr or r.stdout).strip().splitlines()[-1] if (r.stderr or r.stdout).strip() else f"git {args[0]} failed")
+            return r.stdout.strip()
+
+        def git_network(*args, cwd=None):
+            """clone/fetch: if the saved token is rejected, try once more without it."""
+            nonlocal env
+            try:
+                return git(*args, cwd=cwd)
+            except RuntimeError as e:
+                if len(envs) > 1 and env is envs[0] and any(k in str(e).lower() for k in ("authentication", "401", "403", "could not read username")):
+                    say("[PULL] the saved GitHub token was rejected; retrying without it (works for public repos)")
+                    env = envs[1]
+                    if args[0] == "clone":
+                        DeployService._remove_tree(gdir)
+                    return git(*args, cwd=cwd)
+                raise
+
+        if not (gdir / ".git").exists():
+            gdir.parent.mkdir(parents=True, exist_ok=True)
+            DeployService._remove_tree(gdir)
+            say(f"[PULL] first run: shallow clone of {owner}/{repo}@{ref}")
+            git_network("clone", "--depth", "1", "--branch", ref, "--single-branch",
+                        f"https://github.com/{owner}/{repo}.git", str(gdir), cwd=gdir.parent)
+            new = git("rev-parse", "HEAD")
+            old = ""
+        else:
+            old = git("rev-parse", "HEAD")
+            say(f"[PULL] git fetch {ref} (downloads only what changed)")
+            git_network("fetch", "--depth", "1", "--force", "origin", ref)
+            new = git("rev-parse", "FETCH_HEAD")
+            if new != old:
+                git("reset", "--hard", "FETCH_HEAD")
+                git("clean", "-fdxq")
+        subject = git("log", "-1", "--format=%s")
+        if old and old == new:
+            say(f"[PULL] already at the latest commit {new[:7]} ({subject})")
+        else:
+            say(f"[PULL] {old[:7] or 'new'} -> {new[:7]}: {subject}")
+        DeployService._set_source_path(project, str(gdir))
+        return {"changed": old != new, "from": old[:7], "to": new[:7]}
+
+    @staticmethod
+    def pull_latest(project, token: Optional[str] = None, log: Optional[Callable[[str], None]] = None) -> Dict[str, Any]:
+        """Fetch the newest source and sync only the changed files into deploy_path.
+
+        Returns {"changed": bool, "copied": n, "removed": n, ...}. "changed" is
+        False when neither the source nor the deployed files changed, so callers
+        can skip rebuilding.
+        """
+        say = log or (lambda _m: None)
+        result: Dict[str, Any] = {"changed": False}
+        if project.source_type == "github" and project.github_repo_url:
+            try:
+                result.update(DeployService.git_pull_source(project, token, say))
+            except FileNotFoundError:
+                say("[PULL] git is not installed; downloading the full archive instead")
+                DeployService.refresh_github_source(project, token, say)
+            except Exception as e:
+                say(f"[PULL] git fetch failed ({e}); downloading the full archive instead")
+                DeployService.refresh_github_source(project, token, say)
+        elif project.source_type in ("local", "download") and project.source_path:
+            src = Path(project.source_path)
+            if (src / ".git").exists():
+                head = lambda: subprocess.run(["git", "rev-parse", "HEAD"], cwd=str(src), capture_output=True, text=True).stdout.strip()
+                before = head()
+                say("$ git pull --ff-only")
+                r = subprocess.run(["git", "pull", "--ff-only"], cwd=str(src), capture_output=True, text=True, timeout=180)
+                for line in (r.stdout + r.stderr).splitlines():
+                    if line.strip():
+                        say(line)
+                if r.returncode != 0:
+                    raise RuntimeError("git pull failed")
+                after = head()
+                result.update({"from": before[:7], "to": after[:7]})
+            else:
+                say("[PULL] source folder is not a git repo; syncing files as they are")
+        sync = DeployService._sync_source(project, token) or {}
+        DeployService._persist_edited_files(project)
+        result.update(sync)
+        result["changed"] = bool(result.get("changed") or sync.get("copied") or sync.get("removed"))
+        if sync:
+            say(f"[SYNC] {sync.get('copied', 0)} file(s) updated, {sync.get('removed', 0)} removed, {sync.get('total', 0)} tracked")
+        return result
+
+    @staticmethod
     def _remove_tree(path: Path) -> None:
         """Remove a directory tree on Windows, handling read-only files and retries."""
         if not path.exists():
@@ -97,7 +382,73 @@ class DeployService:
                 pass
 
     @staticmethod
-    def _sync_source(project, token: Optional[str] = None) -> None:
+    def _mirror(src: Path, dst: Path) -> Dict[str, Any]:
+        """Copy only changed files from src into dst; delete files that src no
+        longer has, but only those a previous sync put there (see MANIFEST_NAME)."""
+        dst.mkdir(parents=True, exist_ok=True)
+        mpath = dst / MANIFEST_NAME
+        try:
+            old_files = json.loads(mpath.read_text(encoding="utf-8")).get("files", {})
+        except Exception:
+            old_files = {}
+        new_files: Dict[str, Any] = {}
+        copied = removed = 0
+        for root, dirs, files in os.walk(str(src)):
+            dirs[:] = [d for d in dirs if d not in SKIP_DIRS]
+            for name in files:
+                sp = Path(root) / name
+                rel = sp.relative_to(src).as_posix()
+                if rel == MANIFEST_NAME:
+                    continue
+                try:
+                    st = sp.stat()
+                except OSError:
+                    continue
+                dp = dst / rel
+                prev = old_files.get(rel)
+                if prev and dp.exists() and prev.get("size") == st.st_size:
+                    if prev.get("mtime") == st.st_mtime_ns:
+                        new_files[rel] = prev
+                        continue
+                    digest = _sha1(sp)
+                    if digest == prev.get("sha1"):
+                        new_files[rel] = {"size": st.st_size, "mtime": st.st_mtime_ns, "sha1": digest}
+                        continue
+                else:
+                    digest = _sha1(sp)
+                dp.parent.mkdir(parents=True, exist_ok=True)
+                if dp.is_dir():
+                    DeployService._remove_tree(dp)
+                elif dp.exists():
+                    try:
+                        os.chmod(str(dp), 0o666)
+                    except OSError:
+                        pass
+                shutil.copy2(str(sp), str(dp))
+                new_files[rel] = {"size": st.st_size, "mtime": st.st_mtime_ns, "sha1": digest}
+                copied += 1
+        for rel in old_files:
+            if rel in new_files:
+                continue
+            dp = dst / rel
+            if dp.is_file():
+                try:
+                    dp.unlink()
+                    removed += 1
+                except OSError:
+                    pass
+                parent = dp.parent
+                while parent != dst and parent.exists():
+                    try:
+                        parent.rmdir()  # only succeeds when empty
+                    except OSError:
+                        break
+                    parent = parent.parent
+        mpath.write_text(json.dumps({"source": str(src), "files": new_files}), encoding="utf-8")
+        return {"copied": copied, "removed": removed, "total": len(new_files), "first_sync": not old_files}
+
+    @staticmethod
+    def _sync_source(project, token: Optional[str] = None) -> Dict[str, Any]:
         deploy_path = Path(project.deploy_path)
 
         if project.source_type == "github":
@@ -109,48 +460,85 @@ class DeployService:
         else:
             # No source to sync; leave deploy_path empty so edited files are the only content.
             deploy_path.mkdir(parents=True, exist_ok=True)
-            return
+            return {}
 
         if not src.exists():
             raise RuntimeError(f"source missing: {src}")
-
-        # Ensure a clean destination. copytree requires the destination not to exist.
-        DeployService._remove_tree(deploy_path)
-        # If the path is still locked as a directory, copy contents instead of the whole tree.
-        if deploy_path.exists():
-            # Fallback: overwrite existing files/directories in place.
-            for item in src.iterdir():
-                dest = deploy_path / item.name
-                if dest.exists():
-                    if item.is_dir():
-                        DeployService._remove_tree(dest)
-                    else:
-                        try:
-                            dest.unlink()
-                        except Exception:
-                            pass
-                if item.is_dir():
-                    if dest.exists():
-                        shutil.copytree(item, dest, dirs_exist_ok=True)
-                    else:
-                        shutil.copytree(item, dest)
-                else:
-                    shutil.copy2(item, dest)
-        else:
-            shutil.copytree(src, deploy_path)
+        return DeployService._mirror(src, deploy_path)
 
     @staticmethod
     def _persist_edited_files(project) -> None:
         deploy_path = Path(project.deploy_path)
         deploy_path.mkdir(parents=True, exist_ok=True)
         if project.env_content:
-            (deploy_path / ".env").write_text(str(project.env_content), encoding="utf-8")
+            _write_if_changed(deploy_path / ".env", str(project.env_content))
         if str(project.command_mode or project.deploy_method or "compose") == "compose" and project.compose_content:
-            (deploy_path / str(project.compose_file or "compose.yml")).write_text(str(project.compose_content), encoding="utf-8")
+            _write_if_changed(deploy_path / str(project.compose_file or "compose.yml"), str(project.compose_content))
         if str(project.command_mode or project.deploy_method or "compose") == "dockerfile" and project.dockerfile_content:
-            (deploy_path / "Dockerfile").write_text(str(project.dockerfile_content), encoding="utf-8")
+            _write_if_changed(deploy_path / "Dockerfile", str(project.dockerfile_content))
         if str(project.command_mode or "") == "direct" and project.direct_command:
-            (deploy_path / "run.sh").write_text(str(project.direct_command), encoding="utf-8")
+            _write_if_changed(deploy_path / "run.sh", str(project.direct_command))
+
+    @staticmethod
+    def inputs_fingerprint(project) -> str:
+        """Fingerprint of everything a deploy is built from: the files a source sync
+        put in deploy_path (size + mtime; edits in the file editor change these),
+        the edited compose/.env/Dockerfile/run.sh (by content) and the commands.
+        Files the running app writes itself (data volumes) are not included."""
+        deploy_path = Path(project.deploy_path)
+        try:
+            tracked = json.loads((deploy_path / MANIFEST_NAME).read_text(encoding="utf-8")).get("files", {})
+        except Exception:
+            tracked = {}
+        compose_file = str(project.compose_file or "compose.yml")
+        by_content = {".env", compose_file, "Dockerfile", "run.sh", ".dockerignore"}
+        h = hashlib.sha256()
+        for rel in sorted(set(tracked) | by_content):
+            p = deploy_path / rel
+            try:
+                if rel in by_content:
+                    if not p.is_file():
+                        continue
+                    h.update(f"{rel}\0{_sha1(p)}\n".encode())
+                else:
+                    st = p.stat()
+                    h.update(f"{rel}\0{st.st_size}\0{st.st_mtime_ns}\n".encode())
+            except OSError:
+                h.update(f"{rel}\0missing\n".encode())
+        h.update(json.dumps([
+            str(project.command_mode or project.deploy_method or "compose"), compose_file,
+            list(project.build_commands or []), list(project.deploy_commands or []),
+            str(project.direct_command or ""), getattr(project, "port", None),
+        ], default=str).encode())
+        return h.hexdigest()
+
+    @staticmethod
+    def _deployed_inputs(project) -> Optional[str]:
+        try:
+            state = json.loads(_deploy_state_file().read_text(encoding="utf-8"))
+            return (state.get(str(project.id)) or {}).get("inputs")
+        except Exception:
+            return None
+
+    @staticmethod
+    def remember_deployed(project) -> None:
+        """Call after a deploy that built and started the current files."""
+        import datetime
+        try:
+            fp = DeployService.inputs_fingerprint(project)
+            with _DEPLOY_STATE_LOCK:
+                path = _deploy_state_file()
+                try:
+                    state = json.loads(path.read_text(encoding="utf-8"))
+                except Exception:
+                    state = {}
+                state[str(project.id)] = {"inputs": fp, "at": datetime.datetime.utcnow().isoformat() + "Z"}
+                path.parent.mkdir(parents=True, exist_ok=True)
+                tmp = path.with_suffix(".tmp")
+                tmp.write_text(json.dumps(state), encoding="utf-8")
+                os.replace(tmp, path)
+        except Exception:
+            pass
 
     @staticmethod
     def preview_commands(project, mode: str = "deploy") -> list:
@@ -299,6 +687,7 @@ class DeployService:
                     if rc != 0:
                         log_status("error", f"command failed: {cmd}")
                         return
+                DeployService.remember_deployed(project)
                 log_status("success", "[DEPLOY] done")
                 return
 
@@ -315,6 +704,8 @@ class DeployService:
             if rc != 0:
                 log_status("error", "[DEPLOY] failed")
                 return
+            if method in ("compose", "direct"):  # `docker run` reuses the last built image
+                DeployService.remember_deployed(project)
             log_status("success", "[DEPLOY] container started")
             from app.services.project_status_service import ProjectStatusService
             from app.core.db import SessionLocal
@@ -325,6 +716,147 @@ class DeployService:
                 db.close()
         except Exception as e:
             log_status("error", f"[DEPLOY] unhandled exception: {type(e).__name__}: {e}")
+
+    @staticmethod
+    def _run_commands(cmds, deploy_path: Path, log_line, log_status) -> bool:
+        for cmd in cmds or []:
+            cmd = str(cmd).strip()
+            if not cmd or cmd.startswith('#'):
+                continue
+            log_line(f"$ {cmd}")
+            rc = DeployService._run_with_stream(["bash", "-c", cmd], str(deploy_path), log_line)
+            if rc != 0:
+                log_status("error", f"command failed: {cmd}")
+                return False
+        return True
+
+    @staticmethod
+    def _is_running(project) -> Optional[bool]:
+        """True/False when Docker can tell, None when unknown (custom/direct commands)."""
+        method = str(project.command_mode or project.deploy_method or "compose")
+        if project.deploy_commands or method == "direct":
+            return None
+        try:
+            if method == "compose":
+                r = subprocess.run(["docker", "compose", "-f", str(project.compose_file or "compose.yml"), "ps", "-q", "--status", "running"],
+                                   cwd=str(project.deploy_path), capture_output=True, text=True, timeout=30)
+            else:
+                r = subprocess.run(["docker", "ps", "-q", "--filter", f"name=^{project.name}$", "--filter", "status=running"],
+                                   capture_output=True, text=True, timeout=30)
+            if r.returncode != 0:
+                return None
+            return bool(r.stdout.strip())
+        except Exception:
+            return None
+
+    @staticmethod
+    def _own_copy(project):
+        """A detached, fully loaded copy for use in a background thread. The object
+        from the web request belongs to a session that is closed (and expired by its
+        commits) once the response is sent."""
+        from sqlalchemy import inspect as sa_inspect
+        from app.models.project import Project
+        pid = sa_inspect(project).identity[0]
+        db = SessionLocal()
+        try:
+            fresh = db.query(Project).filter(Project.id == pid).first()
+            if fresh is None:
+                raise RuntimeError(f"project {pid} not found")
+            db.expunge(fresh)
+            return fresh
+        finally:
+            db.close()
+
+    @staticmethod
+    def update_stream(project, op_key: str, token: Optional[str] = None, force: bool = False):
+        """One-click update: pull the latest source, rebuild, and recreate the running app.
+
+        The build runs before the old containers are touched, so a failed build
+        leaves the current version running.
+        """
+        project = DeployService._own_copy(project)
+        log_line, log_status = DeployService._make_logger(project.id, "update", op_key)
+        try:
+            log_status("running", "[UPDATE] 1/3 pulling latest source...")
+            try:
+                pulled = DeployService.pull_latest(project, token, log_line)
+            except Exception as e:
+                log_status("error", f"[UPDATE] pull failed: {type(e).__name__}: {e}")
+                return
+
+            if not force:
+                deployed = DeployService._deployed_inputs(project)
+                if deployed is None:
+                    # Never deployed by this version (or state lost): rebuild once to be sure.
+                    changed = True
+                    if not pulled.get("changed"):
+                        log_line("[UPDATE] no record of the last deploy yet; rebuilding once to be safe")
+                else:
+                    changed = deployed != DeployService.inputs_fingerprint(project)
+                    if changed and not pulled.get("changed"):
+                        log_line("[UPDATE] no new commits, but the files or settings differ from the last successful deploy; rebuilding")
+                if not changed:
+                    running = DeployService._is_running(project)
+                    if running is not False:
+                        log_status("success", "[UPDATE] already up to date; nothing changed, so no rebuild or redeploy was needed")
+                        return
+                    log_line("[UPDATE] no new changes, but the app isn't running; starting it")
+
+            deploy_path = Path(project.deploy_path)
+            method = str(project.command_mode or project.deploy_method or "compose")
+
+            if project.build_commands or project.deploy_commands:
+                log_status("running", "[UPDATE] 2/3 running build commands...")
+                if not DeployService._run_commands(project.build_commands, deploy_path, log_line, log_status):
+                    return
+                log_status("running", "[UPDATE] 3/3 running deploy commands...")
+                if not DeployService._run_commands(project.deploy_commands, deploy_path, log_line, log_status):
+                    return
+            elif method == "compose":
+                compose = ["docker", "compose", "-f", str(project.compose_file or "compose.yml")]
+                log_status("running", "[UPDATE] 2/3 docker compose build --pull ...")
+                rc = DeployService._run_with_stream(compose + ["build", "--pull"], str(deploy_path), log_line)
+                if rc != 0:
+                    log_status("error", "[UPDATE] build failed; the previous version is still running")
+                    return
+                log_status("running", "[UPDATE] 3/3 recreating containers...")
+                up = compose + ["up", "-d", "--remove-orphans"] + (["--force-recreate"] if force else [])
+                rc = DeployService._run_with_stream(up, str(deploy_path), log_line)
+                if rc != 0:
+                    log_status("error", "[UPDATE] failed to start the new containers")
+                    return
+            elif method == "dockerfile":
+                log_status("running", "[UPDATE] 2/3 docker build --pull ...")
+                rc = DeployService._run_with_stream(["docker", "build", "--pull", "-t", project.name, "."], str(deploy_path), log_line)
+                if rc != 0:
+                    log_status("error", "[UPDATE] build failed; the previous version is still running")
+                    return
+                log_status("running", "[UPDATE] 3/3 replacing container...")
+                DeployService._run_with_stream(["docker", "rm", "-f", project.name], str(deploy_path), log_line)
+                # Same command as Deploy / Quick Deploy, so an update never changes how it runs.
+                rc = DeployService._run_with_stream(["docker", "run", "-d", "--name", project.name, project.name], str(deploy_path), log_line)
+                if rc != 0:
+                    log_status("error", "[UPDATE] failed to start the new container")
+                    return
+            else:
+                log_status("running", "[UPDATE] 2/3 running direct command...")
+                rc = DeployService._run_with_stream(["bash", "-c", str(project.direct_command or "")], str(deploy_path), log_line)
+                if rc != 0:
+                    log_status("error", "[UPDATE] direct command failed")
+                    return
+
+            from app.services.project_status_service import ProjectStatusService
+            db = SessionLocal()
+            try:
+                ProjectStatusService.record_deployed_fingerprint(db, project)
+            except Exception:
+                pass
+            finally:
+                db.close()
+            DeployService.remember_deployed(project)
+            log_status("success", "[UPDATE] done, running the latest version")
+        except Exception as e:
+            log_status("error", f"[UPDATE] unhandled exception: {type(e).__name__}: {e}")
 
     @staticmethod
     def up_stream(project, op_key: str):
@@ -346,6 +878,8 @@ class DeployService:
             if rc != 0:
                 log_status("error", "[DEPLOY] failed")
                 return
+            if method in ("compose", "direct"):
+                DeployService.remember_deployed(project)
             log_status("success", "[DEPLOY] container started")
         except Exception as e:
             log_status("error", f"[DEPLOY] unhandled exception: {type(e).__name__}: {e}")

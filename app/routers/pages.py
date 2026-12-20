@@ -180,9 +180,16 @@ def settings_page(request: Request, db: Session = Depends(get_db), user: str = D
     tokens = db.query(AccessToken).all()
     sec = {"containers_checked": 0, "issues": [], "score": 100}
     version = {"current": "", "latest": "", "has_update": False, "url": None}
+    from app.services.self_update_service import SelfUpdateService
+    from app.core.config import settings as app_settings
+    try:
+        git_info = SelfUpdateService.info()
+    except Exception:
+        git_info = {"git": False}
     return templates.TemplateResponse(request, "settings.html", {
         "request": request, "tokens": tokens,
-        "sec": sec, "version": version,
+        "sec": sec, "version": version, "git_info": git_info,
+        "app_version": app_settings.VERSION,
     })
 
 @router.get("/settings/database", response_class=HTMLResponse)
@@ -204,8 +211,11 @@ def logs_page(request: Request, pid: int, db: Session = Depends(get_db), user: s
     p = db.query(Project).filter(Project.id == pid).first()
     logs = ""
     if p:
-        from app.services.deploy_service import DeployService
-        logs = DeployService.project_logs(p, 200)
+        # Same source as GET /api/projects/{pid}/logs (DeployService.project_logs no longer exists).
+        try:
+            logs = DockLinerService.compose_logs(str(p.deploy_path), p.compose_file, tail=200)
+        except Exception as e:
+            logs = f"Could not read logs: {e}"
     return templates.TemplateResponse(request, "logs.html", {"request": request, "project": p, "logs": logs})
 
 @router.get("/logs", response_class=HTMLResponse)

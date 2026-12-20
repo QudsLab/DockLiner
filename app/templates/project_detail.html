@@ -88,36 +88,71 @@
 .modal-footer{display:flex;justify-content:flex-end;gap:10px;padding:14px 16px;border-top:1px solid var(--hairline)}
 .modal-close{background:transparent;border:none;color:var(--muted);cursor:pointer;font-size:20px}
 .run-output{min-height:160px;background:var(--surface-dark);color:var(--on-dark);padding:12px;border-radius:8px;font-family:var(--font-mono);font-size:12px;white-space:pre-wrap;word-break:break-word}
+.hero-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.btn-update{box-shadow:0 4px 14px color-mix(in srgb, var(--primary) 30%, transparent)}
+.meta-path{max-width:420px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:var(--font-mono)}
+.history-card h4{display:flex;align-items:center;gap:8px;margin:0 0 10px}
+.status-tag{display:inline-block;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:700;text-transform:uppercase;background:rgba(148,163,184,.15);color:var(--muted)}
+.status-tag.success{background:rgba(34,197,94,.15);color:#22c55e}
+.status-tag.error{background:rgba(239,68,68,.15);color:#ef4444}
+.status-tag.running{background:rgba(255,115,0,.12);color:var(--primary)}
+.empty-history{display:flex;flex-direction:column;align-items:center;gap:6px;color:var(--muted);padding:20px}
+@media (max-width:768px){
+  .manage-hero{flex-direction:column;align-items:stretch}
+  .hero-actions{display:grid;grid-template-columns:auto 1fr}
+  .hero-actions .btn{min-height:44px}
+  .meta-path{max-width:100%;flex-basis:100%}
+  .control-card{padding:12px}
+  .control-actions .btn{min-height:44px}
+  .lifecycle-grid .btn{min-height:64px}
+  .live-body{height:min(55vh,420px)}
+  .live-panel{scroll-margin-top:calc(64px + env(safe-area-inset-top))}
+  .history-card{padding:12px;background:transparent;border:none}
+  .history-table tr{padding:12px !important}
+  .deploy-warning{flex-wrap:wrap}
+}
 .cmd-editor{width:100%;min-height:160px;background:var(--surface-dark);color:var(--on-dark);border:1px solid var(--hairline);border-radius:8px;padding:12px;font-family:var(--font-mono);font-size:12px;resize:vertical}
 </style>
 
 <div class="manage-hero">
   <div class="manage-title">
     <h1>{{ project.name }}</h1>
-    <div class="manage-meta">
+    <div class="manage-meta" id="projMeta" data-live>
         <span class="status-pill status-{{ container_status }}">{{ container_status }}</span>
         <span class="status-pill status-{{ build_status }}">{{ build_status }}</span>
         {% if project.locked %}<span class="lock-pill"><span class="material-symbols-outlined" style="font-size:13px">lock</span>Locked</span>{% endif %}
         <span>Mode: {{ project.command_mode or 'compose' }}</span>
-        <span>Path: {{ project.deploy_path }}</span>
+        <span class="meta-path" title="{{ project.deploy_path }}">Path: {{ project.deploy_path }}</span>
       </div>
   </div>
-  <a class="btn btn-secondary btn-sm" href="/projects"><span class="material-symbols-outlined" style="font-size:16px">arrow_back</span>Projects</a>
+  <div class="hero-actions">
+    <a class="btn btn-secondary btn-sm" href="/projects"><span class="material-symbols-outlined" style="font-size:16px">arrow_back</span>Projects</a>
+    <button class="btn btn-primary btn-sm btn-update" id="pullRebuildHero" onclick="pullAndRebuild(this)" title="Download the latest source, rebuild and restart">
+      <span class="material-symbols-outlined" style="font-size:18px">sync</span><span>Pull &amp; Rebuild</span>
+    </button>
+  </div>
 </div>
 
+<div id="deployWarnSlot" data-live>
 {% if files_changed %}
 <div class="deploy-warning" id="deployWarning">
   <span class="material-symbols-outlined">update</span>
-  Project files changed since last deploy. Rebuild + restart to deploy the latest version.
+  <span style="flex:1">Project files changed since last deploy.</span>
+  <button class="btn btn-sm btn-secondary" onclick="pullAndRebuild(this, true)">Rebuild now</button>
 </div>
 {% endif %}
+</div>
 
 <section class="control-grid">
   <!-- A: Build & Deploy -->
   <div class="control-card">
     <h3>Build & Deploy</h3>
     <div class="control-actions">
-      <button class="btn btn-primary btn-block" onclick="startStream('deploy')">
+      <button class="btn btn-primary btn-block" onclick="pullAndRebuild(this)">
+        <span class="material-symbols-outlined">sync</span>
+        Pull &amp; Rebuild
+      </button>
+      <button class="btn btn-secondary btn-block" onclick="startStream('deploy', this)">
         <span class="material-symbols-outlined">rocket_launch</span>
         Quick Deploy
       </button>
@@ -125,9 +160,9 @@
         <span class="material-symbols-outlined">terminal</span>
         Edit QD Commands
       </button>
-      <button class="btn btn-secondary btn-block" onclick="doPull()">
+      <button class="btn btn-secondary btn-block" onclick="doPull(this)">
         <span class="material-symbols-outlined">download</span>
-        Pull
+        Pull only
       </button>
     </div>
   </div>
@@ -136,7 +171,7 @@
   <div class="control-card">
     <h3>Build</h3>
     <div class="control-actions">
-      <button class="btn btn-primary btn-block" onclick="startStream('build')">
+      <button class="btn btn-primary btn-block" onclick="startStream('build', this)">
         <span class="material-symbols-outlined">apps</span>
         Build image
       </button>
@@ -154,7 +189,7 @@
   <!-- C: System Lifecycle -->
   <div class="control-card">
     <h3>System Lifecycle</h3>
-    <div class="lifecycle-grid">
+    <div class="lifecycle-grid" id="lifecycleGrid" data-live>
       <button class="btn btn-secondary" id="btnStart" onclick="startActionStream('start')" {% if container_status == 'running' %}disabled{% endif %}>
         <span class="material-symbols-outlined">play_arrow</span>
         Start
@@ -258,7 +293,7 @@
     <span class="material-symbols-outlined">history</span>
     Operation History
   </h4>
-  <table class="history-table">
+  <table class="history-table table">
     <thead>
       <tr><th>Type</th><th>Time</th><th>Lines</th><th>Status</th><th class="action-cell">Action</th></tr>
     </thead>
@@ -444,29 +479,16 @@ async function startActionStream(action){
   liveOpKey = d.op_key;
   liveOpType = d.op_type;
   document.getElementById('liveOpKey').textContent = d.op_key || '';
-  connectLogStream(d.op_key);
-  // Poll final status once stream appears done, then refresh page.
-  pollStreamStatus(d.op_key, action);
+  connectLogStream(d.op_key, async status => {
+    if(status === 'success') await appendRuntimeLogs();
+  });
 }
 
-async function pollStreamStatus(opKey, action){
-  for(let i=0;i<60;i++){
-    await new Promise(r=>setTimeout(r,2000));
-    try{
-      const r = await fetch(`/api/projects/${pid}/op-status?op_key=${encodeURIComponent(opKey)}`);
-      const d = await r.json().catch(()=>({}));
-      if(d.exists && d.status && d.status !== 'running'){
-        setLiveStatus(d.status);
-        if(d.status==='running' || d.status==='success'){
-          await appendRuntimeLogs();
-        }
-        setTimeout(()=>location.reload(), 3500);
-        return;
-      }
-    }catch(e){}
-  }
-  setLiveStatus('running');
-  setTimeout(()=>location.reload(), 4000);
+/* Refresh status pills, buttons and stats in place once Docker settles. */
+async function refreshState(){
+  await softRefresh();
+  loadStats();
+  loadHistory();
 }
 
 async function appendRuntimeLogs(){
@@ -501,26 +523,52 @@ async function doAction(action){
     document.getElementById('liveBody').innerHTML += formatLogLines(ld.logs||'No runtime logs.');
     document.getElementById('liveBody').scrollTop = document.getElementById('liveBody').scrollHeight;
   }
-  // Refresh badges after a short delay so Docker state settles.
-  setTimeout(()=>location.reload(), 1200);
+  // Refresh badges in place after a short delay so Docker state settles.
+  setTimeout(refreshState, 1200);
 }
 
-async function doPull(){
-  const r=await fetch(`/api/projects/${pid}/pull`,{method:'POST'});
-  const d=await r.json().catch(()=>({}));
-  showToast(d.status==='success'?'Pull done':(d.detail||'Pull failed'), d.status==='success'?'success':'error');
-  if(d.status==='success') setTimeout(()=>location.reload(), 500);
+async function doPull(btn){
+  return withBusy(btn, async () => {
+    const r=await fetch(`/api/projects/${pid}/pull`,{method:'POST'});
+    const d=await r.json().catch(()=>({}));
+    const msg = d.status!=='success' ? (d.detail||'Pull failed')
+      : d.changed ? ('Pulled: ' + (d.copied||0) + ' file(s) updated' + (d.removed ? ', ' + d.removed + ' removed' : '') + '. Rebuild to deploy.')
+      : 'Already up to date';
+    showToast(msg, d.status==='success'?'success':'error');
+    if(d.status==='success') refreshState();
+  });
 }
 
-async function startStream(type){
-  const endpoint = type==='deploy' ? '/api/projects/'+pid+'/deploy-stream' : '/api/projects/'+pid+'/build-stream';
-  const r = await fetch(endpoint,{method:'POST'});
-  const data = await r.json();
-  if(!r.ok){ showToast(data.detail||'Failed to start', 'error'); return; }
-  liveOpKey = data.op_key;
-  liveOpType = data.op_type;
-  openLivePanel((data.op_type==='deploy'?'Quick Deploy':'Build')+' #'+data.op_key, 'running');
-  connectLogStream(data.op_key);
+const OP_LABELS = {deploy:'Quick Deploy', build:'Build', update:'Pull & Rebuild', start:'Start', restart:'Restart', stop:'Stop'};
+function opLabel(t){ return OP_LABELS[t] || t; }
+
+function pullAndRebuild(btn, force){
+  if(locked){ showToast('Project is locked. Unlock it first.', 'error'); return; }
+  return startStream('update', btn, force);
+}
+
+async function startStream(type, btn, force){
+  const endpoints = {deploy:'deploy-stream', build:'build-stream', update:'update-stream'};
+  return withBusy(btn, async () => {
+    const r = await fetch('/api/projects/'+pid+'/'+endpoints[type]+(force ? '?force=true' : ''),{method:'POST'});
+    const data = await r.json().catch(()=>({}));
+    if(!r.ok){ showToast(data.detail||'Failed to start', 'error'); return; }
+    liveOpKey = data.op_key;
+    liveOpType = data.op_type;
+    openLivePanel(opLabel(data.op_type)+' #'+data.op_key, 'running');
+    setUpdating(true);
+    connectLogStream(data.op_key, status => {
+      setUpdating(false);
+      const last = [...document.querySelectorAll('#liveBody .live-line')].pop();
+      if(status === 'success' && last && /already up to date/i.test(last.textContent)) showToast('Already up to date; nothing to rebuild', 'success');
+      else if(status === 'success') showToast(opLabel(data.op_type)+' finished', 'success');
+      else if(status === 'error') showToast(opLabel(data.op_type)+' failed. See the log.', 'error');
+    });
+  });
+}
+
+function setUpdating(on){
+  document.querySelectorAll('.btn-update').forEach(b => b.classList.toggle('is-busy', on));
 }
 
 function openLivePanel(title, status){
@@ -531,6 +579,7 @@ function openLivePanel(title, status){
   document.getElementById('liveStatus').className = 'live-status '+status;
   p.classList.add('active');
   document.getElementById('liveBody').innerHTML = '';
+  if(window.matchMedia('(max-width:768px)').matches) p.scrollIntoView({behavior:'smooth', block:'start'});
 }
 function closeLivePanel(){
   document.getElementById('livePanel').classList.remove('active');
@@ -558,23 +607,47 @@ function classForLine(line){
   if(/WARN/.test(u)) return 'warn';
   if(/DONE|SUCCESS/.test(u)) return 'success';
   if(/^\[BUILD\]|^\$/.test(line)) return 'build';
-  if(/^\[DEPLOY\]/.test(line)) return 'docker';
+  if(/^\[(DEPLOY|UPDATE|PULL)\]/.test(line)) return 'docker';
   if(/docker|compose/i.test(line)) return 'docker';
   return '';
 }
 
-function connectLogStream(opKey){
+function connectLogStream(opKey, onDone){
   if(es) es.close();
-  es = new EventSource('/api/projects/'+pid+'/op-log?op_key='+encodeURIComponent(opKey));
-  es.onmessage = e => {
-    const d = JSON.parse(e.data);
-    if(d.line !== undefined) appendLine(d.line, d.status);
-    if(d.done){ es.close(); es=null; syncFinalStatus(opKey); loadHistory(); }
+  let lastId = 0, finished = false, src = null;
+  const finish = async () => {
+    if(finished) return; finished = true;
+    if(src) src.close(); if(es === src) es = null;
+    const status = await syncFinalStatus(opKey);
+    if(onDone) await onDone(status);
+    refreshState();
   };
-  es.onerror = () => {
-    es.close(); es=null;
-    syncFinalStatus(opKey);
+  const open = () => {
+    // last_id resumes after the last line shown, so a reconnect never repeats lines.
+    src = new EventSource('/api/projects/'+pid+'/op-log?op_key='+encodeURIComponent(opKey)+'&last_id='+lastId);
+    es = src;
+    src.onmessage = e => {
+      const id = parseInt(e.lastEventId, 10);
+      if(id > lastId) lastId = id;
+      const d = JSON.parse(e.data);
+      if(d.line) appendLine(d.line, d.status);
+      if(d.done) finish();
+    };
+    // A dropped connection (proxy timeout, phone switching networks) doesn't mean the
+    // operation ended: reconnect while the server still reports it as running.
+    src.onerror = async () => {
+      src.close();
+      if(finished || es !== src) return;
+      let status = 'unknown';
+      try{ status = (await (await fetch('/api/projects/'+pid+'/operations/'+opKey, {cache:'no-store'})).json()).status; }catch(e){}
+      if(status === 'running' || status === 'unknown'){
+        if(status === 'unknown' && ++retries > 20) return finish();
+        setTimeout(() => { if(!finished && es === src) open(); }, 2000);
+      } else finish();
+    };
   };
+  let retries = 0;
+  open();
 }
 
 async function syncFinalStatus(opKey){
@@ -582,7 +655,8 @@ async function syncFinalStatus(opKey){
     const r = await fetch('/api/projects/'+pid+'/operations/'+opKey);
     const d = await r.json();
     if(d.status) setLiveStatus(d.status);
-  } catch(e){}
+    return d.status;
+  } catch(e){ return 'unknown'; }
 }
 
 async function startRuntimeStream(){
@@ -618,10 +692,10 @@ async function loadHistory(){
   }
   tbody.innerHTML = ops.map(o => `
     <tr>
-      <td>${escapeHtml(o.op_type)}</td>
-      <td>${o.last_at ? new Date(o.last_at).toLocaleString() : '-'}</td>
-      <td>${o.line_count}</td>
-      <td><span class="status-tag ${o.status}">${o.status}</span></td>
+      <td data-label="Type">${escapeHtml(opLabel(o.op_type))}</td>
+      <td data-label="Time" title="${o.last_at ? new Date(o.last_at).toLocaleString() : ''}">${o.last_at ? timeAgo(o.last_at) : '-'}</td>
+      <td data-label="Lines">${o.line_count}</td>
+      <td data-label="Status"><span class="status-tag ${o.status}">${o.status}</span></td>
       <td class="action-cell">
         <button class="btn btn-secondary btn-xs" onclick="viewOperation('${o.op_key}')">View</button>
         <button class="btn btn-danger btn-xs" onclick="deleteOperation('${o.op_key}')">Delete</button>
@@ -661,7 +735,9 @@ async function saveRename(){
   if (r.ok){
     showToast('Project renamed', 'success');
     closeModal('rename');
-    setTimeout(() => location.href = '/projects/' + pid, 500);
+    document.querySelector('.manage-title h1').textContent = d.name || name;
+    document.title = (d.name || name) + ' — DockLiner';
+    softRefresh();
   } else {
     showToast(d.detail || 'Rename failed', 'error');
   }
@@ -826,18 +902,26 @@ function openPortsModal(){
   }
   openModal('ports');
 }
-function escapeHtml(t){ return t.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
-function showToast(msg,type='info'){
-  const div=document.createElement('div');
-  div.style.cssText='position:fixed;bottom:16px;right:16px;padding:10px 14px;border-radius:8px;background:'+(type==='error'?'var(--error)':type==='success'?'var(--success)':'var(--primary)')+';color:#fff;z-index:9999;font-size:13px;';
-  div.textContent=msg;
-  document.body.appendChild(div);
-  setTimeout(()=>div.remove(),2500);
-}
-
 loadHistory();
 loadStats();
-statsTimer = setInterval(loadStats, 10000);
+// Stats every 10s, status pills every 20s; both pause while the tab is hidden.
+statsTimer = autoRefresh(10000, loadStats);
+autoRefresh(20000, () => { if(!es) softRefresh(); });
+
+// Resume watching an operation that is still running (e.g. after navigating back).
+(async () => {
+  try{
+    const ops = await (await fetch('/api/projects/'+pid+'/operations?limit=1')).json();
+    const o = ops && ops[0];
+    const at = o && o.last_at ? new Date(o.last_at.endsWith('Z') ? o.last_at : o.last_at + 'Z').getTime() : 0;
+    if(o && o.status === 'running' && Date.now() - at < 10*60*1000){
+      liveOpKey = o.op_key; liveOpType = o.op_type;
+      openLivePanel(opLabel(o.op_type)+' #'+o.op_key, 'running');
+      setUpdating(o.op_type === 'update');
+      connectLogStream(o.op_key, () => setUpdating(false));
+    }
+  }catch(e){}
+})();
 </script>
 
 {% endblock %}

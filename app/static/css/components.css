@@ -352,3 +352,52 @@ html[data-theme="light"] .preset-preview[data-preset="slate"] .pp-accent { backg
 .env-row { display:flex; gap:8px; align-items:center; margin-bottom:8px; }
 .env-row input { flex:1; }
 .env-row .btn-ghost { padding:4px; }
+/* ===== UX polish (no-flicker + mobile) ===== */
+.toast-stack { pointer-events:none; }
+.toast { pointer-events:auto; max-width:min(420px, calc(100vw - 32px)); }
+.toast.toast-out { opacity:0; transform:translateY(-6px); transition:opacity .2s, transform .2s; }
+@media (max-width:768px){
+  .toast-stack { top:auto; right:16px; left:16px; bottom:calc(80px + env(safe-area-inset-bottom)); align-items:center; }
+  .toast { width:100%; text-align:center; }
+  @keyframes toastIn { from { opacity:0; transform:translateY(12px); } to { opacity:1; transform:translateY(0); } }
+}
+
+/* Busy buttons: spinner instead of a page reload */
+.btn.is-busy { position:relative; color:transparent !important; pointer-events:none; }
+.btn.is-busy > * { visibility:hidden; }
+.btn.is-busy::after { content:""; position:absolute; inset:0; margin:auto; width:16px; height:16px; border-radius:50%; border:2px solid currentColor; border-color:var(--ink) transparent var(--ink) transparent; animation:btnSpin .7s linear infinite; }
+.btn-primary.is-busy::after { border-color:var(--on-primary) transparent var(--on-primary) transparent; }
+@keyframes btnSpin { to { transform:rotate(360deg); } }
+.btn:disabled, .btn[disabled] { opacity:.5; cursor:not-allowed; }
+.btn:focus-visible { outline:2px solid var(--primary); outline-offset:2px; }
+
+/* Live regions update in place; a short fade marks the change */
+[data-live] { transition:opacity .15s; }
+
+/* Modals fit small screens */
+.modal-overlay { padding:16px; }
+.modal-box { max-width:calc(100vw - 32px); }
+@media (max-width:768px){
+  .modal-box { min-width:0; width:100%; padding:22px 18px; }
+  .modal { width:100% !important; max-height:calc(100dvh - 32px) !important; }
+  .modal-footer { flex-wrap:wrap; }
+  .modal-footer .btn { flex:1; min-height:42px; }
+  .btn-xs { min-height:30px; padding:6px 10px; }
+  .hero-title { font-size:2rem !important; }
+  .section-subtitle { margin-bottom:16px; }
+  .card:not(.projects-list-card) { padding:16px; }
+}
+
+/* Status pill variants used across pages */
+.status-pill.status-idle, .status-pill.status-exited, .status-pill.status-not_built { background:rgba(148,163,184,0.12); color:var(--muted); }
+.status-pill.status-idle::before, .status-pill.status-exited::before, .status-pill.status-not_built::before { background:var(--muted); }
+.status-pill.status-build_success { background:rgba(34,197,94,0.12); color:#16a34a; }
+.status-pill.status-build_success::before { background:#16a34a; }
+.status-pill.status-build_failed { background:rgba(239,68,68,0.12); color:var(--error); }
+.status-pill.status-build_failed::before { background:var(--error); }
+.status-pill.status-building, .status-pill.status-updating { background:rgba(245,158,11,0.12); color:#d97706; }
+.status-pill.status-building::before, .status-pill.status-updating::before { background:#d97706; animation:pulseDot 1s ease-in-out infinite; }
+@keyframes pulseDot { 50% { opacity:.3; } }
+
+/* The hidden attribute must win over component display rules */
+[hidden] { display:none !important; }

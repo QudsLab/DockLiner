@@ -53,7 +53,7 @@ class GitHubDownloadService:
         req = Request(
             GitHubDownloadService._zip_url(str(dl.owner), str(dl.repo), str(dl.ref)),
             headers={
-                "Authorization": f"Bearer {token}",
+                **({"Authorization": f"Bearer {token}"} if token else {}),
                 "Accept": "application/vnd.github.v3+json",
                 "User-Agent": "DockLiner",
             },

@@ -33,11 +33,26 @@
 .status-done{color:var(--success)}
 .status-error{color:var(--error)}
 .status-pending,.status-downloading,.status-running{color:var(--primary)}
+.cleanup-bar{display:flex;align-items:center;gap:12px;padding:12px 14px;border:1px solid var(--hairline);border-radius:var(--radius-lg);background:var(--surface-card);margin-bottom:16px}
+.cleanup-bar > .material-symbols-outlined{font-size:22px;color:var(--primary)}
+.cleanup-text{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
+.cleanup-text strong{color:var(--ink);font-size:14px;font-weight:600}
+.cleanup-text span{color:var(--muted);font-size:12px}
+@media (max-width:768px){ .cleanup-bar{flex-wrap:wrap} .cleanup-bar .btn{width:100%;min-height:42px} }
 .tag{font-size:11px;background:var(--surface-soft);color:var(--ink);padding:2px 6px;border-radius:var(--radius-sm);white-space:nowrap}
 </style>
 
 <h1 class="hero-title">Download Center</h1>
 <p class="section-subtitle">Track, manage and promote downloaded repositories.</p>
+
+<div class="cleanup-bar" id="cleanupBar">
+  <span class="material-symbols-outlined">auto_delete</span>
+  <div class="cleanup-text">
+    <strong id="cleanupTitle">Auto-cleanup</strong>
+    <span id="cleanupSub">Checking for leftovers...</span>
+  </div>
+  <button class="btn btn-secondary btn-sm" id="cleanupBtn" onclick="runCleanup(this)" hidden>Clean up now</button>
+</div>
 
 <div class="pull-hint">↓ pull down to refresh ↓</div>
 
@@ -271,7 +286,37 @@ async function deleteDownload(id, isFolder=false){
 document.getElementById('dl-confirm-cancel').addEventListener('click', hideConfirm);
 
 loadDownloads();
-setInterval(loadDownloads, 3000);
+autoRefresh(3000, loadDownloads);
+
+async function loadCleanup(){
+  try{
+    const d = await (await fetch('/api/downloads-cleanup')).json();
+    const title = document.getElementById('cleanupTitle');
+    const sub = document.getElementById('cleanupSub');
+    const btn = document.getElementById('cleanupBtn');
+    title.textContent = d.auto ? 'Auto-cleanup is on' : 'Auto-cleanup is off';
+    const parts = [];
+    if(d.count) parts.push(d.count + ' leftover item' + (d.count === 1 ? '' : 's') + ' (' + fmtBytes(d.freed_bytes) + ') can be removed');
+    else parts.push('No garbage right now');
+    parts.push(d.retention_days > 0 ? 'unused downloads are removed after ' + d.retention_days + ' days' : 'removes failed downloads, leftover zips and old copies; never anything a project uses');
+    if(d.last_run && d.last_run.ran_at) parts.push('last run ' + timeAgo(d.last_run.ran_at));
+    sub.textContent = parts.join(' · ');
+    btn.hidden = !d.count;
+  }catch(e){}
+}
+async function runCleanup(btn){
+  await withBusy(btn, async () => {
+    const r = await fetch('/api/downloads-cleanup', {method:'POST'});
+    const d = await r.json().catch(()=>({}));
+    if(!r.ok || d.error){ showToast(d.error || d.detail || 'Cleanup failed', 'error'); return; }
+    showToast(d.count ? 'Removed ' + d.count + ' item(s), freed ' + fmtBytes(d.freed_bytes) : 'Nothing to clean', 'success');
+    lastDownloadsJson = '';
+    await loadDownloads();
+  });
+  loadCleanup();
+}
+loadCleanup();
+autoRefresh(60000, loadCleanup);  // pauses while the tab is hidden
 
 // Pull-to-refresh gesture for mobile
 let startY = 0;

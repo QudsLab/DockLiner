@@ -28,7 +28,7 @@ from app.schemas.monitoring import (
     MetricOut, AuditLogOut, WebhookCreate, WebhookOut, NotificationOut,
 )
 from app.services.dockliner_service import DockLinerService
-from app.services.deploy_service import DeployService
+from app.services.deploy_service import DeployService, claim_project, release_project, run_claimed
 from app.services.github_download_service import GitHubDownloadService
 from app.services.log_service import LogService
 from app.services.terminal_service import TerminalService
@@ -42,6 +42,12 @@ import re
 
 
 from app.env_maker import refine_env, validate_env_content
+
+
+def _claim_or_409(pid: int, what: str) -> None:
+    busy = claim_project(pid, what)
+    if busy:
+        raise HTTPException(status_code=409, detail=f"{busy} is already running for this project; wait for it to finish.")
 
 
 def _sanitize_project_name(name: str) -> str:
@@ -186,7 +192,8 @@ def build_stream(pid: int, db: Session = Depends(get_db), user: str = Depends(re
     if not tok:
         tok = db.query(AccessToken).first()
     op_key = str(uuid.uuid4())[:8]
-    thread = threading.Thread(target=DeployService.build_stream, args=(p, op_key, tok.token if tok else None), daemon=True)
+    _claim_or_409(pid, "A build")
+    thread = threading.Thread(target=run_claimed, args=(pid, DeployService.build_stream, p, op_key, tok.token if tok else None), daemon=True)
     thread.start()
     return {'op_key': op_key, 'op_type': 'build'}
 
@@ -203,7 +210,8 @@ def deploy_stream(pid: int, db: Session = Depends(get_db), user: str = Depends(r
     if not tok:
         tok = db.query(AccessToken).first()
     op_key = str(uuid.uuid4())[:8]
-    thread = threading.Thread(target=DeployService.quick_deploy_stream, args=(p, op_key, tok.token if tok else None), daemon=True)
+    _claim_or_409(pid, "A deploy")
+    thread = threading.Thread(target=run_claimed, args=(pid, DeployService.quick_deploy_stream, p, op_key, tok.token if tok else None), daemon=True)
     thread.start()
     return {'op_key': op_key, 'op_type': 'deploy'}
 
@@ -219,13 +227,38 @@ def pull_project(pid: int, request: Request, db: Session = Depends(get_db), user
         tok = db.query(AccessToken).filter(AccessToken.id == p.token_id).first()
     if not tok:
         tok = db.query(AccessToken).first()
+    lines: List[str] = []
+    _claim_or_409(pid, "A pull")
     try:
-        DeployService._sync_source(p, tok.token if tok else None)
-        DeployService._persist_edited_files(p)
+        result = DeployService.pull_latest(p, tok.token if tok else None, lines.append)
     except Exception as e:
-        return {"status": "error", "detail": str(e)}
+        return {"status": "error", "detail": str(e), "log": lines}
+    finally:
+        release_project(pid)
     AuditService.log(db, "pull", target=p.name, user=user, ip=request.client.host if request.client else "")
-    return {"status": "success"}
+    return {"status": "success", "log": lines, **result}
+
+@router.post("/projects/{pid}/update-stream")
+def update_stream(pid: int, request: Request, force: bool = False, db: Session = Depends(get_db), user: str = Depends(require_auth)):
+    """Pull latest source + rebuild + recreate, streamed through op-log.
+    Skips the rebuild when nothing changed, unless force=true."""
+    p = db.query(Project).filter(Project.id == pid).first()
+    if not p:
+        raise HTTPException(status_code=404, detail='Not found')
+    if p.locked:
+        raise HTTPException(status_code=423, detail="Project is locked")
+    tok = None
+    if p.token_id:
+        tok = db.query(AccessToken).filter(AccessToken.id == p.token_id).first()
+    if not tok:
+        tok = db.query(AccessToken).first()
+    op_key = str(uuid.uuid4())[:8]
+    token = tok.token if tok else None
+    _claim_or_409(pid, "An update")
+    db.expunge(p)  # the thread loads its own copy; keep this one out of later commits
+    threading.Thread(target=run_claimed, args=(pid, DeployService.update_stream, p, op_key, token, force), daemon=True).start()
+    AuditService.log(db, "pull_rebuild", target=p.name, user=user, ip=request.client.host if request.client else "")
+    return {'op_key': op_key, 'op_type': 'update'}
 
 @router.get("/projects/{pid}/current-build")
 def current_build(pid: int, db: Session = Depends(get_db), user: str = Depends(require_auth)):
@@ -247,11 +280,16 @@ def current_build(pid: int, db: Session = Depends(get_db), user: str = Depends(r
     }
 
 @router.get("/projects/{pid}/op-log")
-def op_log_stream(pid: int, op_key: str, last_id: int = 0):
+def op_log_stream(pid: int, op_key: str, last_id: int = 0, user: str = Depends(require_auth)):
     def generate():
+        # Yields something on every tick (an SSE comment when there is nothing new), so a
+        # closed tab stops this generator within a tick. A loop that never yields would keep
+        # its worker thread busy forever and stop DockLiner from reloading or shutting down.
+        # The response also ends after a while; the browser reconnects with last_id.
         from app.core.db import SessionLocal
         cur_last = last_id
-        while True:
+        deadline = time.monotonic() + 600
+        while time.monotonic() < deadline:
             db = SessionLocal()
             try:
                 rows = db.query(OperationLog).filter(
@@ -273,6 +311,8 @@ def op_log_stream(pid: int, op_key: str, last_id: int = 0):
                     break
             finally:
                 db.close()
+            if not rows:
+                yield ": keep-alive\n\n"
             time.sleep(0.5)
     return StreamingResponse(generate(), media_type="text/event-stream")
 
@@ -332,7 +372,12 @@ def list_projects(db: Session = Depends(get_db), user: str = Depends(require_aut
 @router.post("/projects", response_model=ProjectOut)
 def create_project(data: ProjectCreate, db: Session = Depends(get_db), user: str = Depends(require_auth)):
     """Create a new project from GitHub or local/download source."""
-    name = data.name or data.repo
+    # Field names follow ProjectCreate (what the Project Setup page sends). The old
+    # owner/repo/source/local_path attributes don't exist and made this endpoint 500.
+    repo_url = (data.github_repo_url or "").strip()
+    source_type = data.source_type or "github"
+    source_path = data.source_path or ""
+    name = data.name or (DeployService._parse_github_url(repo_url)[1] or "")
     if not name:
         raise HTTPException(status_code=400, detail="Project name required")
     existing = db.query(Project).filter(Project.name == name).first()
@@ -342,14 +387,14 @@ def create_project(data: ProjectCreate, db: Session = Depends(get_db), user: str
     deploy_path = str(Path(settings.PROJECTS_DIR) / name)
     p = Project(
         name=name,
-        github_repo_url=f"https://github.com/{data.owner}/{data.repo}.git" if data.owner and data.repo else "",
+        github_repo_url=repo_url,
         branch=data.branch or "main",
         deploy_path=deploy_path,
         compose_file=data.compose_file or "docker-compose.yml",
-        deploy_method="compose",
-        command_mode="compose",
-        source_type=data.source or "github",
-        source_path=data.local_path or "",
+        deploy_method=data.deploy_method or "compose",
+        command_mode=data.command_mode or "compose",
+        source_type=source_type,
+        source_path=source_path,
         env_vars=data.env_vars or {},
         env_content=data.env_content or "",
         compose_content=data.compose_content or "",
@@ -366,9 +411,7 @@ def create_project(data: ProjectCreate, db: Session = Depends(get_db), user: str
     ppath = Path(deploy_path)
     if ppath.exists():
         shutil.rmtree(ppath, ignore_errors=True)
-    if data.source == "github" and data.owner and data.repo:
-        GithubCacheService.download_and_extract(p, db)
-    elif src and src.exists():
+    if src and src.exists():
         shutil.copytree(src, ppath)
         # If source was a download, normalize the nested folder structure.
         if p.source_type == "download":
@@ -607,6 +650,14 @@ def build_project(pid: int, db: Session = Depends(get_db), user: str = Depends(r
     p = db.query(Project).filter(Project.id == pid).first()
     if not p:
         raise HTTPException(status_code=404, detail='Not found')
+    _claim_or_409(pid, "A build")
+    try:
+        return _build_project_locked(p, db)
+    finally:
+        release_project(pid)
+
+
+def _build_project_locked(p, db):
     tok = None
     if p.token_id:
         tok = db.query(AccessToken).filter(AccessToken.id == p.token_id).first()
@@ -624,6 +675,14 @@ def deploy_project(pid: int, db: Session = Depends(get_db), user: str = Depends(
     p = db.query(Project).filter(Project.id == pid).first()
     if not p:
         raise HTTPException(status_code=404, detail='Not found')
+    _claim_or_409(pid, "A deploy")
+    try:
+        return _deploy_project_locked(p, db)
+    finally:
+        release_project(pid)
+
+
+def _deploy_project_locked(p, db):
     tok = None
     if p.token_id:
         tok = db.query(AccessToken).filter(AccessToken.id == p.token_id).first()
@@ -1318,6 +1377,23 @@ def api_download_detail(dl_id: int, db: Session = Depends(get_db), user: str = D
     out.update(DockLinerService.scan_download(dl))
     return out
 
+@router.get("/downloads-cleanup")
+def api_downloads_cleanup_preview(user: str = Depends(require_auth)):
+    """What auto-cleanup would remove right now, plus the last automatic run."""
+    from app.services.download_janitor import DownloadJanitor
+    report = DownloadJanitor.run(dry_run=True)
+    report["last_run"] = DownloadJanitor.last_report or None
+    report["auto"] = bool(settings.AUTO_CLEANUP)
+    report["retention_days"] = settings.DOWNLOAD_RETENTION_DAYS
+    return report
+
+@router.post("/downloads-cleanup")
+def api_downloads_cleanup(request: Request, db: Session = Depends(get_db), user: str = Depends(require_auth)):
+    from app.services.download_janitor import DownloadJanitor
+    report = DownloadJanitor.run()
+    AuditService.log(db, "downloads_cleanup", target=f"{report.get('count', 0)} item(s)", user=user, ip=request.client.host if request.client else "")
+    return report
+
 @router.delete("/downloads/{dl_id}")
 def api_download_delete(dl_id: int, db: Session = Depends(get_db), user: str = Depends(require_auth)):
     dl = db.query(Download).filter(Download.id == dl_id).first()
@@ -1615,6 +1691,36 @@ def system_version(user: str = Depends(require_auth)):
     from app.services.version_service import VersionService
     return VersionService.check()
 
+# ---------- Self update ----------
+
+@router.get("/ping")
+def ping():
+    """Public liveness probe. boot_id changes on every restart."""
+    from app.services.self_update_service import BOOT_ID, BOOT_AT
+    return {"ok": True, "boot_id": BOOT_ID, "boot_at": BOOT_AT}
+
+@router.get("/system/update/check")
+def self_update_check(fetch: bool = True, user: str = Depends(require_auth)):
+    from app.services.self_update_service import SelfUpdateService
+    from app.services.version_service import VersionService
+    data = SelfUpdateService.check(fetch=fetch)
+    data["version"] = settings.VERSION
+    return data
+
+@router.get("/system/update/status")
+def self_update_status(user: str = Depends(require_auth)):
+    from app.services.self_update_service import SelfUpdateService
+    return SelfUpdateService.status()
+
+@router.post("/system/update")
+def self_update_start(request: Request, db: Session = Depends(get_db), user: str = Depends(require_auth)):
+    from app.services.self_update_service import SelfUpdateService
+    res = SelfUpdateService.start()
+    if not res.get("ok"):
+        raise HTTPException(status_code=409, detail=res.get("detail", "Update could not start"))
+    AuditService.log(db, "self_update", target="dockliner", user=user, ip=request.client.host if request.client else "")
+    return res
+
 @router.get("/system/config")
 def system_config(user: str = Depends(require_auth)):
     env_path = Path(os.environ.get("DOCKLINER_ENV_FILE", ".env"))
@@ -1656,12 +1762,25 @@ def restart_server(user: str = Depends(require_auth)):
                 return {"ok": True, "mode": "service", "service": service, "method": "systemctl"}
             except Exception as e:
                 raise HTTPException(status_code=500, detail=f"systemctl restart failed: {e}")
-    # Fallback: detached self-restart (dev mode)
+    # Fallback: main.py runs uvicorn with reload=True watching app/, so touching a
+    # module restarts the worker in place without tearing down the process tree.
+    # Not on Windows: there the reloader stops its worker with CTRL_C_EVENT,
+    # which fails without a console, so use the full restart script instead.
     root = Path(__file__).resolve().parent.parent.parent
+    try:
+        if os.name == "nt":
+            raise RuntimeError("use restart script on Windows")
+        def _touch():
+            time.sleep(0.4)  # let this response reach the browser first
+            os.utime(root / "app" / "main.py", None)
+        threading.Thread(target=_touch, daemon=True).start()
+        return {"ok": True, "mode": "reload", "message": "Restarting..."}
+    except Exception:
+        pass
     restart_script = root / "scripts" / "restart.py"
     popen_kwargs = {"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL, "start_new_session": True}
     if os.name == "nt":
-        popen_kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.DETACHED_PROCESS
+        popen_kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW
     try:
         subprocess.Popen([sys.executable, str(restart_script), str(os.getpid())], **popen_kwargs)
     except Exception as e:

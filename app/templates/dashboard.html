@@ -23,7 +23,11 @@
     .dash-hero h1{font-size:1.9rem}
   }
   @media (max-width:520px){
-    .dash-grid{grid-template-columns:1fr}
+    .dash-grid{grid-template-columns:repeat(2,1fr);gap:8px}
+    .dash-section{padding:14px}
+    .dash-card{padding:12px;min-height:76px}
+    .dash-card .value{font-size:1.9rem}
+    .dash-card .value-sm{font-size:1.25rem;word-break:break-all}
   }
 </style>
 
@@ -33,7 +37,7 @@
     <p>Overview of projects, containers, and images.</p>
   </div>
 
-  <section class="dash-section">
+  <section class="dash-section" id="dashOverview" data-live>
     <h2>Overview</h2>
     <div class="dash-grid">
       <div class="dash-card">
@@ -55,7 +59,7 @@
     </div>
   </section>
 
-  <section class="dash-section">
+  <section class="dash-section" id="dashDocker" data-live>
     <h2>Docker</h2>
     <div class="dash-grid">
       <div class="dash-card">
@@ -87,7 +91,7 @@
     {% endif %}
   </section>
 
-  <section class="dash-section">
+  <section class="dash-section" id="dashSystem" data-live>
     <h2>System</h2>
     <div class="dash-grid-3">
       <div class="dash-card">
@@ -104,9 +108,9 @@
         {% if docker_installed %}
         <div class="sub">{% if docker_running %}Daemon is running{% else %}Daemon is stopped{% endif %}</div>
         {% if docker_running %}
-        <button class="btn btn-danger btn-sm" onclick="fetch('/api/docker/stop-daemon',{method:'POST'}).then(()=>location.reload())">Turn Off Daemon</button>
+        <button class="btn btn-danger btn-sm" onclick="daemonAction(this,'stop')">Turn Off Daemon</button>
         {% else %}
-        <button class="btn btn-success btn-sm" onclick="fetch('/api/docker/start-daemon',{method:'POST'}).then(()=>location.reload())">Turn On Daemon</button>
+        <button class="btn btn-primary btn-sm" onclick="daemonAction(this,'start')">Turn On Daemon</button>
         {% endif %}
         {% endif %}
       </div>
@@ -124,9 +128,19 @@
 
   <script>
   (function(){
-    const notice = localStorage.getItem('dockliner_docker_install');
-    if(notice){ localStorage.removeItem('dockliner_docker_install'); }
+    try{ localStorage.removeItem('dockliner_docker_install'); }catch(e){}
   })();
+  function daemonAction(btn, action){
+    const go = () => withBusy(btn, async () => {
+      const r = await fetch('/api/docker/' + action + '-daemon', {method:'POST'});
+      const d = await r.json().catch(()=>({}));
+      showToast(r.ok ? ('Docker daemon ' + (action === 'stop' ? 'stopped' : 'started')) : (d.detail || 'Failed'), r.ok ? 'success' : 'error');
+      await softRefresh();
+    });
+    if(action === 'stop') showConfirmModal('Stop Docker?', 'All running containers will go offline.', 'Stop Docker', 'btn-danger', go);
+    else go();
+  }
+  autoRefresh(15000, () => softRefresh());
   </script>
 </div>
 
