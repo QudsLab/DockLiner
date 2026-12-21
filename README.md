@@ -115,7 +115,7 @@ A lightweight, self-hosted deployment manager for personal Docker-based projects
 
 ## One-run setup (recommended)
 
-Install or update DockLiner on Linux/macOS, Windows, or Windows Command Prompt with the included scripts. The logo is in `app/static/img/logo_dark.svg`.
+Install DockLiner on Linux/macOS, Windows, or Windows Command Prompt with the included scripts. The logo is in `app/static/img/logo_dark.svg`.
 
 ### Linux / macOS / WSL
 
@@ -137,7 +137,7 @@ curl -fsSL https://raw.githubusercontent.com/QudsLab/DockLiner/main/setup.bat -o
 
 After setup the web UI is available at the `DOCKLINER_PORT` from `.env` (default **50021**). Default user: `root` / `qwer.1234`.
 
-Need to remove it? See [Uninstall](#uninstall) below.
+Already installed? See [Upgrade](#upgrade). Need to remove it? See [Uninstall](#uninstall).
 
 ## Manual setup
 
@@ -181,6 +181,29 @@ DOCKLINER_DATABASE_URL=postgresql+psycopg2://dockliner:secret@localhost/dockline
 3. Install dependencies: `pip install -r requirements.txt`.
 4. Run: `python3 main.py` (or use `setup.sh` to create a systemd service).
 5. Open `http://localhost:8080` and log in.
+
+## Upgrade
+
+Upgrade an existing install in place, without uninstalling. `.env`, the database, `projects/`, `downloads/` and `logs/` are kept. Each run saves `.env` and the SQLite database to `backups/upgrade_<time>/`, and rolls back if the new version does not start. MySQL and PostgreSQL databases are not backed up by the script; back them up yourself first.
+
+### Linux / macOS / WSL
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/QudsLab/DockLiner/main/upgrade.sh -o upgrade.sh && sudo bash upgrade.sh
+```
+
+### Windows PowerShell (as Administrator)
+
+```powershell
+irm https://raw.githubusercontent.com/QudsLab/DockLiner/main/upgrade.ps1 -OutFile upgrade.ps1; powershell -ExecutionPolicy Bypass -File upgrade.ps1
+```
+
+| Linux / macOS | Windows | Effect |
+|---|---|---|
+| `--check` | `-Check` | Show what would change, then exit |
+| `--dir PATH` | `-Dir PATH` | Use a custom install directory |
+
+Once upgraded, later updates can also be installed from **Settings → Check & update**.
 
 ## Uninstall
 
