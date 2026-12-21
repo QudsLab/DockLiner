@@ -1,10 +1,11 @@
 """Tools offered by the remote MCP endpoint. Each one needs a permission (scope).
 
-There is deliberately no shell, no project deletion, and no way to read DockLiner's
+There is deliberately no shell on the host, no project deletion, and no way to read DockLiner's
 own .env, database, saved GitHub tokens or MCP keys.
 """
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
@@ -13,7 +14,7 @@ import threading
 import time
 import uuid
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple, Union
+from typing import Any, Callable, Dict, List, Literal, Optional, Tuple, Union
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -100,6 +101,34 @@ class CreateArgs(Args):
     name: Optional[str] = Field(None, max_length=100, description="Defaults to the repository name")
     compose_file: Optional[str] = Field(None, max_length=200, description="Detected when omitted")
     deploy: bool = Field(True, description="Build and start it right away")
+
+
+class ComposeArgs(Args):
+    name: str = Field(max_length=100)
+    compose: str = Field(min_length=1, max_length=MAX_FILE, description="docker-compose.yml content")
+    env: str = Field("", max_length=MAX_FILE, description=".env content")
+
+
+class ContainerArgs(Args):
+    container: str = Field(max_length=200, description="Container name or id")
+
+
+class ContainerLogsArgs(ContainerArgs):
+    tail: int = Field(200, ge=1, le=2000)
+
+
+class ContainerActionArgs(ContainerArgs):
+    action: Literal["start", "stop", "restart", "remove"]
+    force: bool = Field(False, description="For remove: also when it is running")
+
+
+class ExecArgs(ContainerArgs):
+    command: List[str] = Field(min_length=1, max_length=100, description='Program and arguments, e.g. ["sh", "-c", "ls /app"]')
+    timeout: int = Field(60, ge=1, le=120, description="Seconds to wait; the command itself may keep running after that")
+
+
+class ImageArgs(Args):
+    image: str = Field(max_length=300, description="Image name:tag or id")
 
 
 # ---------- helpers ----------
@@ -496,6 +525,84 @@ def create_project(db, a: CreateArgs) -> Any:
     return {"name": name, "ref": ref, **_start(p, "A deploy", _first_deploy, token, a.compose_file, a.deploy)}
 
 
+def create_compose_project(db, a: ComposeArgs) -> Any:
+    name = re.sub(r"[^A-Za-z0-9_-]+", "_", a.name).strip("_-")
+    folder = Path(settings.PROJECTS_DIR) / name
+    if not name:
+        raise ToolError("Invalid name")
+    if db.query(Project).filter(Project.name == name).first() or folder.exists():
+        raise ToolError(f"A project or folder named {name} already exists")
+    p = Project(name=name, github_repo_url="", deploy_path=str(folder), compose_file="docker-compose.yml", source_type="local",
+                command_mode="compose", deploy_method="compose", compose_content=a.compose, env_content=a.env)
+    db.add(p)
+    db.commit()
+    db.refresh(p)
+    return {"name": name, **_start(p, "A deploy", DeployService.update_stream, None, True)}
+
+
+# ---------- docker ----------
+
+_CONTAINER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
+_IMAGE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:/@-]*$")  # neither can start with "-", so never an option
+
+
+def _docker(*args: str, timeout: int = 60, check: bool = True) -> subprocess.CompletedProcess:
+    exe = DockLinerService._find_docker()
+    if not exe:
+        raise ToolError("Docker is not installed on the server")
+    try:
+        r = subprocess.run([exe, *args], stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout)
+    except subprocess.TimeoutExpired:
+        raise ToolError(f"Docker did not finish within {timeout}s")
+    if check and r.returncode != 0:
+        raise ToolError((r.stderr or r.stdout).strip()[-2000:] or "Docker command failed")
+    return r
+
+
+def _container(name: str) -> str:
+    if not _CONTAINER_RE.match(name):
+        raise ToolError("Invalid container name")
+    return name
+
+
+def _rows(out: str, keys: Tuple[str, ...]) -> List[Dict[str, Any]]:
+    return [{k.lower(): row.get(k) for k in keys} for row in (json.loads(x) for x in out.splitlines() if x.strip())]
+
+
+def list_containers(db, a: Args) -> Any:
+    return _rows(_docker("ps", "-a", "--format", "{{json .}}").stdout, ("ID", "Names", "Image", "State", "Status", "Ports"))
+
+
+def list_images(db, a: Args) -> Any:
+    return _rows(_docker("images", "--format", "{{json .}}").stdout, ("ID", "Repository", "Tag", "Size", "CreatedSince"))
+
+
+def container_logs(db, a: ContainerLogsArgs) -> Any:
+    r = _docker("logs", "--tail", str(a.tail), _container(a.container))
+    return {"logs": (r.stdout + r.stderr)[-200_000:]}
+
+
+def container_action(db, a: ContainerActionArgs) -> Any:
+    verb = {"remove": "rm"}.get(a.action, a.action)
+    _docker(verb, *(["-f"] if a.action == "remove" and a.force else []), _container(a.container), timeout=120)
+    return {"container": a.container, "done": a.action}
+
+
+def container_inspect(db, a: ContainerArgs) -> Any:
+    return json.loads(_docker("container", "inspect", _container(a.container)).stdout)[0]
+
+
+def container_exec(db, a: ExecArgs) -> Any:
+    r = _docker("exec", _container(a.container), *a.command, timeout=a.timeout, check=False)
+    return {"exit_code": r.returncode, "stdout": r.stdout[-100_000:], "stderr": r.stderr[-100_000:]}
+
+
+def remove_image(db, a: ImageArgs) -> Any:
+    if not _IMAGE_RE.match(a.image):
+        raise ToolError("Invalid image name")
+    return {"output": _docker("rmi", a.image, timeout=120).stdout[-5000:]}
+
+
 # ---------- system ----------
 
 def check_update(db, a: Args) -> Any:
@@ -534,6 +641,14 @@ TOOLS: Dict[str, Tuple[str, Any, Callable, str, bool, bool]] = {
     "stop": ("deploy", ProjectArg, _lifecycle("A stop", "compose_down_stream"), "Stop a compose project (volumes are kept).", False, True),
     "restart": ("deploy", ProjectArg, _lifecycle("A restart", "compose_up_stream", down_first=True), "Stop and start a compose project.", False, True),
     "create_project": ("deploy", CreateArgs, create_project, "Add a GitHub repository as a project and deploy it.", False, False),
+    "create_compose_project": ("deploy", ComposeArgs, create_compose_project, "Add a project from compose file text (no repository) and deploy it.", False, False),
+    "list_containers": ("read", Args, list_containers, "Every container on the server, not only DockLiner projects.", True, False),
+    "list_images": ("read", Args, list_images, "Docker images on the server.", True, False),
+    "container_logs": ("read", ContainerLogsArgs, container_logs, "Logs of any container.", True, False),
+    "container_action": ("docker", ContainerActionArgs, container_action, "Start, stop, restart or remove any container.", False, True),
+    "container_inspect": ("docker", ContainerArgs, container_inspect, "Full configuration of any container. Includes its environment, which may hold secrets.", True, False),
+    "container_exec": ("docker", ExecArgs, container_exec, "Run a command inside a running container.", False, True),
+    "remove_image": ("docker", ImageArgs, remove_image, "Delete an image that no container uses.", False, True),
     "check_update": ("system", Args, check_update, "Check whether a newer DockLiner is available.", True, False),
     "upgrade_dockliner": ("system", Args, upgrade_dockliner, "Upgrade DockLiner itself to the latest version and restart it.", False, True),
     "upgrade_status": ("system", Args, upgrade_status, "Progress of a DockLiner upgrade.", True, False),

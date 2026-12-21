@@ -187,9 +187,10 @@
         <label><input type="checkbox" name="mcpScope" value="read" checked> <strong>Read</strong>: status, logs, versions</label>
         <label><input type="checkbox" name="mcpScope" value="files"> <strong>Files</strong>: read and change project files, including their .env</label>
         <label><input type="checkbox" name="mcpScope" value="deploy"> <strong>Deploy</strong>: add projects, deploy any version, start and stop</label>
+        <label><input type="checkbox" name="mcpScope" value="docker"> <strong>Docker</strong>: start, stop, remove and run commands in any container</label>
         <label><input type="checkbox" name="mcpScope" value="system"> <strong>System</strong>: upgrade DockLiner</label>
       </div>
-      <p class="sys-note" style="margin-bottom:12px;">Deploy runs code on this server. Treat a key with it like SSH access.</p>
+      <p class="sys-note" style="margin-bottom:12px;">Deploy and Docker run code on this server. Treat a key with either like SSH access.</p>
       <button class="btn btn-primary" id="mcpBtn">Create key</button>
     </form>
     <div id="mcpNew" style="display:none;margin-top:16px;padding:14px;border:1px solid var(--primary);border-radius:var(--radius-lg);">

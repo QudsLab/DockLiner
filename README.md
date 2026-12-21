@@ -207,7 +207,7 @@ Once upgraded, later updates can also be installed from **Settings → Check & u
 
 ## Remote access (MCP)
 
-An AI client such as Claude Code can manage the server through `https://<your-dockliner>/mcp`, without SSH: read status and logs, edit project files, deploy any branch, tag or commit, and upgrade DockLiner.
+An AI client such as Claude Code can manage the server through `https://<your-dockliner>/mcp`, without SSH: read status and logs, control every container on the server, edit project files, deploy any branch, tag or commit (or a pasted compose file), and upgrade DockLiner.
 
 1. Serve DockLiner over HTTPS. The proxy must run on the same machine and send `Host`, `X-Forwarded-Proto` and `X-Forwarded-For`:
 
@@ -225,7 +225,7 @@ An AI client such as Claude Code can manage the server through `https://<your-do
 2. Change the default password in **Settings → Password**. Keys can't be created before that.
 3. Create a key in **Settings → Remote access (MCP)** and run the command it shows on your own computer.
 
-The endpoint is off until a key exists. Keys expire, can be revoked at any time, and carry only the permissions you tick. **Deploy** runs code on the server, so guard such a key like SSH access. Every change made through a key is in the audit log.
+The endpoint is off until a key exists. Keys expire, can be revoked at any time, and carry only the permissions you tick. **Deploy** and **Docker** run code on the server, so guard such a key like SSH access. Every change made through a key is in the audit log.
 
 ## Uninstall
 

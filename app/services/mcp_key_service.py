@@ -18,7 +18,7 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-SCOPES = ("read", "files", "deploy", "system")
+SCOPES = ("read", "files", "deploy", "docker", "system")
 MAX_KEYS = 20
 MAX_DAYS = 365
 _KEY_RE = re.compile(r"^dlk_([0-9a-f]{12})_([A-Za-z0-9_-]{43})$")
