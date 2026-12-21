@@ -11,7 +11,7 @@ from pathlib import Path
 import io, zipfile, json, os, urllib.request, urllib.error, subprocess, time, sys
 from app.core.db import get_db, SessionLocal
 from app.core.config import settings, log_login_attempt, log_login_success, log_login_failure
-from app.core.auth import verify, login_user, logout_user, get_session_user, require_auth
+from app.core.auth import verify, login_user, logout_user, get_session_user, require_auth, set_password, _secret
 from app.models.project import (
     Project, Deployment, AccessToken, GithubCache, SavedOrg, Download,
     HealthCheck, Metric, AuditLog, Webhook, Notification, ErrorLog, SystemLog,
@@ -157,7 +157,7 @@ def api_login(data: LoginBody, response: Response, request: Request, db: Session
         raise HTTPException(status_code=429, detail="Too many login attempts")
     if verify(data.user, data.pass_):
         for k, v in login_user(data.user).items():
-            response.set_cookie(k, v, httponly=True, samesite="lax")
+            response.set_cookie(k, v, httponly=True, samesite="lax", secure=request.url.scheme == "https")
         AuditService.log(db, "login", target=data.user, details="success", user=data.user, ip=ip, user_agent=ua)
         log_login_success(data.user, ip, ua)
         return {"ok": True}
@@ -172,6 +172,29 @@ def api_logout(response: Response, request: Request, db: Session = Depends(get_d
     AuditService.log(db, "logout", target=user, user=user, ip=ip)
     for k, v in logout_user().items():
         response.set_cookie(k, v, httponly=True, samesite="lax")
+    return {"ok": True}
+
+class PasswordChange(BaseModel):
+    current: str
+    new: str = Field(..., min_length=12, max_length=200)
+
+@router.post("/account/password")
+def change_password(data: PasswordChange, response: Response, request: Request, db: Session = Depends(get_db), user: str = Depends(require_auth)):
+    ip = request.client.host if request.client else ""
+    if not RateLimitService.limit_login(ip):
+        raise HTTPException(status_code=429, detail="Too many attempts; try again in a minute")
+    if not verify(user, data.current):
+        AuditService.log(db, "password_change_failed", target=user, user=user, ip=ip)
+        raise HTTPException(status_code=400, detail="Current password is wrong")
+    if data.new == data.current:
+        raise HTTPException(status_code=400, detail="Choose a different password")
+    try:
+        set_password(user, data.new)
+    except OSError as e:
+        raise HTTPException(status_code=500, detail=f"Password not changed: {e}")
+    for k, v in login_user(user).items():  # keep this browser signed in
+        response.set_cookie(k, v, httponly=True, samesite="lax", secure=request.url.scheme == "https")
+    AuditService.log(db, "password_change", target=user, user=user, ip=ip)
     return {"ok": True}
 
 @router.get("/version")
@@ -1869,6 +1892,8 @@ class JsErrorBody(BaseModel):
 def log_js_error(data: JsErrorBody, request: Request, db: Session = Depends(get_db)):
     # Do NOT require_auth here; endpoint is hit by frontend error reporter before/after auth.
     # We still accept a user cookie if present.
+    if not RateLimitService.check(f"jserr:{request.client.host if request.client else ''}", 30, 60):
+        raise HTTPException(status_code=429, detail="Too many reports")
     user = get_session_user(request)
     ErrorLogService.log(
         db,
@@ -1911,13 +1936,14 @@ def browse_local_dir(path: Optional[str] = None, user: str = Depends(require_aut
 
 # ---------- Open error API (rescue even when server startup fails) ----------
 
-import hashlib
+import hashlib, hmac
 from datetime import date
 
 def _today_error_token() -> str:
     if settings.ERROR_API_TOKEN:
         return settings.ERROR_API_TOKEN
-    return hashlib.md5(f"{date.today().isoformat()}{settings.SECRET_KEY}".encode()).hexdigest()
+    # Not SECRET_KEY: installs share the value from the repository's .env, so anyone could compute it.
+    return hmac.new(_secret(), f"errors|{date.today().isoformat()}".encode(), hashlib.sha256).hexdigest()
 
 async def _open_error_api_auth(request: Request):
     token = request.query_params.get("token")
@@ -1931,7 +1957,7 @@ async def _open_error_api_auth(request: Request):
                 token = form.get("token")
             except Exception:
                 token = None
-    if not token or token != _today_error_token():
+    if not token or not hmac.compare_digest(str(token).encode(), _today_error_token().encode()):
         raise HTTPException(status_code=401, detail="invalid token")
 
 @router.get("/errors")

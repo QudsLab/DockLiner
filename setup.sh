@@ -189,4 +189,4 @@ WEB_PORT=$(grep -E '^DOCKLINER_PORT=' "$INSTALL_DIR/.env" | cut -d'=' -f2 || ech
 info "Web UI      : http://$(hostname -I | awk '{print $1}'):$WEB_PORT"
 info "Default user: root / qwer.1234"
 printf "%b===============================================%b\n" "$BOLD" "$RESET"
-warn "Change the default password in Settings → Config after first login."
+warn "Change the default password in Settings → Password after first login."

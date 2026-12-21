@@ -2,13 +2,21 @@
 
 ## Authentication
 - BLAKE3-512 password hashes stored in `app/core/config.py` `USERS` JSON array.
-- Root user `root` with password `qwer.1234` has a hardcoded hash; non-resettable.
-- Session cookies (`dockliner_user`, `dockliner_login`) with `httponly` and `samesite="lax"`.
+- The default login is `root` / `qwer.1234`, which is public. Change it in Settings → Password.
+- Signed session cookie with `httponly`, `samesite="lax"`, and `secure` when served over HTTPS. Changing a password ends that user's other sessions.
 - Rate limiting: 5 login attempts per minute per IP.
 
 ## Authorization
 - Single-user model. No roles, no multi-tenant isolation.
 - All authenticated users have full access to all projects, tokens, Docker commands, and audit logs.
+
+## Remote access (MCP)
+- `/mcp` returns 404 until an administrator creates a key, and refuses anything but HTTPS (except from the machine itself).
+- Keys are 256-bit random values stored as SHA-256 in `.dockliner_mcp_keys.json` (mode 0600), with an expiry of at most a year. They can't be created while the default password is in use.
+- Permissions: `read`, `files`, `deploy`, `system`. There is no shell tool and no tool to delete a project.
+- File tools stay inside the project's folder; links leading out of it are refused.
+- **`deploy` amounts to control of the host**: a compose file can mount any host folder. `files` can read project `.env` secrets.
+- 120 calls per minute per key, 10 failed logins per minute per address. Calls and failures are written to the audit log without file contents.
 
 ## Input Validation
 - FastAPI/Pydantic validates request schemas. No SQL injection via ORM.
@@ -30,7 +38,7 @@
 ## Known Issues
 1. **Docker Scout login leak**: `docker scout quickview` stderr may contain marketing text about Docker ID/login if not authenticated. This is returned in the security summary `output` field. Not a secret leak, but noisy.
 2. **Plaintext tokens**: `access_tokens.token` is stored in plaintext in SQLite. Anyone with DB file access can read tokens.
-3. **No HTTPS enforcement**: Cookies are `httponly` but not `secure`. Suitable for localhost only.
+3. **No HTTPS enforcement for the web UI**: put it behind an HTTPS proxy and don't expose the port directly.
 4. **Docker prune on every deploy**: `DeployService.deploy_project()` calls `DockerService.system_prune()` unconditionally. This removes unused images, networks, and volumes system-wide.
 
 ## Recommendations

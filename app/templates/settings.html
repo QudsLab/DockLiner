@@ -156,6 +156,51 @@
   </div>
 </div>
 
+<!-- Password -->
+<div class="settings-view" data-view="password" id="password">
+  <div class="card">
+    <h2 class="section-title">Password</h2>
+    <p id="pwDefault" style="display:none;color:var(--error);font-size:13px;">The default password is public. Change it now.</p>
+    <form id="pwForm" style="margin-top:12px;" onsubmit="changePassword(event)">
+      <input type="text" name="username" autocomplete="username" hidden>
+      <div class="form-row">
+        <div class="form-col"><label for="pwCurrent">Current password</label><input class="input" id="pwCurrent" type="password" autocomplete="current-password" required></div>
+        <div class="form-col"><label for="pwNew">New password (12+ characters)</label><input class="input" id="pwNew" type="password" autocomplete="new-password" minlength="12" required></div>
+        <div class="form-col" style="align-self:end;"><button class="btn btn-primary" id="pwBtn">Change password</button></div>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- Remote access (MCP) -->
+<div class="settings-view" data-view="mcp" id="mcp">
+  <div class="card" id="mcpCard" style="display:none;">
+    <h2 class="section-title">Remote access (MCP)</h2>
+    <p class="sys-note">Lets an AI client such as Claude Code manage this server over HTTPS. Endpoint: <code id="mcpUrl"></code>. It is off until a key exists.</p>
+    <p id="mcpHttp" style="display:none;color:var(--warning);font-size:13px;">This page is not on HTTPS. The endpoint refuses remote connections until DockLiner is behind an HTTPS proxy.</p>
+    <form id="mcpForm" style="margin-top:12px;" onsubmit="createMcpKey(event)">
+      <div class="form-row">
+        <div class="form-col"><label for="mcpName">Name</label><input class="input" id="mcpName" required maxlength="60" placeholder="my-laptop"></div>
+        <div class="form-col"><label for="mcpDays">Expires after</label><select class="input" id="mcpDays"><option value="7">7 days</option><option value="30">30 days</option><option value="90" selected>90 days</option><option value="365">1 year</option></select></div>
+      </div>
+      <div style="display:grid;gap:8px;margin:12px 0;font-size:13px;color:var(--ink);">
+        <label><input type="checkbox" name="mcpScope" value="read" checked> <strong>Read</strong>: status, logs, versions</label>
+        <label><input type="checkbox" name="mcpScope" value="files"> <strong>Files</strong>: read and change project files, including their .env</label>
+        <label><input type="checkbox" name="mcpScope" value="deploy"> <strong>Deploy</strong>: add projects, deploy any version, start and stop</label>
+        <label><input type="checkbox" name="mcpScope" value="system"> <strong>System</strong>: upgrade DockLiner</label>
+      </div>
+      <p class="sys-note" style="margin-bottom:12px;">Deploy runs code on this server. Treat a key with it like SSH access.</p>
+      <button class="btn btn-primary" id="mcpBtn">Create key</button>
+    </form>
+    <div id="mcpNew" style="display:none;margin-top:16px;padding:14px;border:1px solid var(--primary);border-radius:var(--radius-lg);">
+      <strong>Copy this command now. The key is not shown again.</strong>
+      <pre id="mcpCmd" style="white-space:pre-wrap;word-break:break-all;margin:10px 0;"></pre>
+      <button type="button" class="btn btn-secondary btn-sm" onclick="navigator.clipboard ? navigator.clipboard.writeText(document.getElementById('mcpCmd').textContent).then(()=>showToast('Copied')) : showToast('Select the text and copy it','error')">Copy</button>
+    </div>
+    <div id="mcpKeys" style="margin-top:16px;overflow-x:auto;"></div>
+  </div>
+</div>
+
 <!-- System / Update / About -->
 <div class="settings-view" data-view="system" id="system">
   <div class="card">
@@ -335,8 +380,59 @@ function setCookie(name, value){
   document.cookie = name + '=' + encodeURIComponent(value) + ';path=/;max-age=31536000;SameSite=Lax';
 }
 
+async function jsonCall(url, method, body){
+  const r = await fetch(url, {method, headers: body ? {'Content-Type':'application/json'} : {}, body: body ? JSON.stringify(body) : undefined});
+  const d = await r.json().catch(() => ({}));
+  if(!r.ok) throw new Error(typeof d.detail === 'string' ? d.detail : 'Check the values and try again');
+  return d;
+}
+function changePassword(e){
+  e.preventDefault();
+  withBusy(document.getElementById('pwBtn'), async () => {
+    try {
+      await jsonCall('/api/account/password', 'POST', {current: document.getElementById('pwCurrent').value, new: document.getElementById('pwNew').value});
+      document.getElementById('pwForm').reset();
+      showToast('Password changed. Other sessions were signed out.');
+      loadMcpKeys();
+    } catch(err){ showToast(err.message, 'error'); }
+  });
+}
+async function loadMcpKeys(){
+  let d;
+  try { d = await jsonCall('/api/mcp/keys', 'GET'); } catch(e){ return; }  // administrators only
+  document.getElementById('mcpCard').style.display = '';
+  document.getElementById('mcpUrl').textContent = location.origin + '/mcp';
+  document.getElementById('mcpHttp').style.display = location.protocol === 'https:' ? 'none' : '';
+  document.getElementById('pwDefault').style.display = d.default_password ? '' : 'none';
+  const day = s => s ? new Date(s * 1000).toLocaleDateString() : 'never';
+  document.getElementById('mcpKeys').innerHTML = d.keys.length ? '<table class="table"><thead><tr><th>Name</th><th>Permissions</th><th>Expires</th><th>Last used</th><th></th></tr></thead><tbody>' + d.keys.map(k =>
+    `<tr><td>${escapeHtml(k.name)}</td><td>${k.scopes.map(escapeHtml).join(', ')}</td><td>${k.expired ? '<span style="color:var(--error)">expired</span>' : day(k.expires_at)}</td><td>${day(k.last_used_at)}${k.last_used_ip ? ' from ' + escapeHtml(k.last_used_ip) : ''}</td><td><button type="button" class="btn btn-danger btn-sm" onclick="revokeMcpKey('${escapeHtml(k.id)}')">Revoke</button></td></tr>`).join('') + '</tbody></table>'
+    : '<p style="color:var(--muted);">No keys. Remote access is off.</p>';
+}
+function createMcpKey(e){
+  e.preventDefault();
+  withBusy(document.getElementById('mcpBtn'), async () => {
+    try {
+      const k = await jsonCall('/api/mcp/keys', 'POST', {
+        name: document.getElementById('mcpName').value, days: +document.getElementById('mcpDays').value,
+        scopes: [...document.querySelectorAll('[name=mcpScope]:checked')].map(c => c.value)});
+      document.getElementById('mcpCmd').textContent = `claude mcp add --transport http --scope user dockliner ${location.origin}/mcp --header "Authorization: Bearer ${k.key}"`;
+      document.getElementById('mcpNew').style.display = '';
+      document.getElementById('mcpForm').reset();
+      loadMcpKeys();
+    } catch(err){ showToast(err.message, 'error'); }
+  });
+}
+function revokeMcpKey(id){
+  showConfirmModal('Revoke key?', 'Clients using it lose access immediately.', 'Revoke', 'btn-danger', async () => {
+    try { await jsonCall('/api/mcp/keys/' + id, 'DELETE'); showToast('Key revoked'); } catch(err){ showToast(err.message, 'error'); }
+    loadMcpKeys();
+  });
+}
+
 loadAppearance();
 loadMigrations();
+loadMcpKeys();
 refreshVersion();
 
 function refreshVersion(force){

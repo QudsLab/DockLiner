@@ -205,6 +205,28 @@ irm https://raw.githubusercontent.com/QudsLab/DockLiner/main/upgrade.ps1 -OutFil
 
 Once upgraded, later updates can also be installed from **Settings → Check & update**.
 
+## Remote access (MCP)
+
+An AI client such as Claude Code can manage the server through `https://<your-dockliner>/mcp`, without SSH: read status and logs, edit project files, deploy any branch, tag or commit, and upgrade DockLiner.
+
+1. Serve DockLiner over HTTPS. The proxy must run on the same machine and send `Host`, `X-Forwarded-Proto` and `X-Forwarded-For`:
+
+   ```nginx
+   location / {
+       proxy_pass http://127.0.0.1:50021;
+       proxy_set_header Host $host;
+       proxy_set_header X-Forwarded-Proto $scheme;
+       proxy_set_header X-Forwarded-For $remote_addr;
+       proxy_read_timeout 600s;
+       proxy_buffering off;
+   }
+   ```
+
+2. Change the default password in **Settings → Password**. Keys can't be created before that.
+3. Create a key in **Settings → Remote access (MCP)** and run the command it shows on your own computer.
+
+The endpoint is off until a key exists. Keys expire, can be revoked at any time, and carry only the permissions you tick. **Deploy** runs code on the server, so guard such a key like SSH access. Every change made through a key is in the audit log.
+
 ## Uninstall
 
 Run the matching uninstall script for your OS. It stops/removes the service, deletes the install directory, then deletes the uninstall script itself. A live database (`db/` when `DOCKLINER_DB_TYPE` is not `sqlite`) is preserved by default.

@@ -397,6 +397,7 @@ class DockLinerService:
     @classmethod
     def compose_down_stream(cls, project, op_key: str, compose_file: Optional[str] = None):
         """Run docker compose down streaming lines to OperationLog."""
+        from app.services.deploy_service import DeployService
         log_line, log_status = DeployService._make_logger(project.id, "stop", op_key)
         try:
             log_line("[STOP] docker compose down...")

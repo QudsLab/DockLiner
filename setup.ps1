@@ -75,4 +75,4 @@ Write-Host "Service     : $SERVICE_NAME"
 Write-Host "Web UI      : http://${HostIp}:$WebPort"
 Write-Host "Default user: root / qwer.1234"
 Write-Host "===============================================" -ForegroundColor Green
-Write-Host "Change the default password in Settings → Config after first login."
+Write-Host "Change the default password in Settings → Password after first login."

@@ -5,7 +5,7 @@ from datetime import datetime, timedelta
 from fastapi import Request, HTTPException, Depends
 from fastapi.responses import RedirectResponse
 from blake3 import blake3
-from app.core.config import ALLOWED_USERS
+from app.core.config import ALLOWED_USERS, _write_env_value
 
 def hash_pass(password: str) -> str:
     return blake3(password.encode("utf-8")).hexdigest(length=64)
@@ -13,7 +13,7 @@ def hash_pass(password: str) -> str:
 def verify(user: str, password: str) -> bool:
     h = hash_pass(password)
     for entry in ALLOWED_USERS:
-        if entry.get("user") == user and entry.get("hash") == h:
+        if entry.get("user") == user and hmac.compare_digest(str(entry.get("hash") or ""), h):
             return True
     return False
 
@@ -91,6 +91,25 @@ def require_auth(request: Request):
     if not user:
         raise HTTPException(status_code=307, headers={"Location":"/login"}, detail="Not authenticated")
     return user
+
+def require_admin(request: Request):
+    """root, or the first configured user when there is no root."""
+    user = require_auth(request)
+    names = [e.get("user") for e in ALLOWED_USERS]
+    if user != ("root" if "root" in names else names[0]):
+        raise HTTPException(status_code=403, detail="Administrator only")
+    return user
+
+def uses_default_password() -> bool:
+    """The default is printed in the README, so anyone can log in with it."""
+    default = hash_pass("qwer.1234")
+    return any(e.get("hash") == default for e in ALLOWED_USERS)
+
+def set_password(user: str, password: str) -> None:
+    users = [{**e, "hash": hash_pass(password)} if e.get("user") == user else e for e in ALLOWED_USERS]
+    if not _write_env_value("USERS", json.dumps(users, separators=(",", ":"))):
+        raise OSError("could not write .env")
+    ALLOWED_USERS[:] = users  # in place: sessions signed with the old password end now
 
 def login_user(user: str) -> dict:
     return {"dockliner_user": make_session(user), "dockliner_login": str(datetime.utcnow())}

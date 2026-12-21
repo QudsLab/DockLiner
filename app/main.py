@@ -6,7 +6,7 @@ from app.core.db import init_db
 from app.core.error_middleware import ErrorLogMiddleware
 from app.core.cache_middleware import NoCacheHTMLMiddleware
 from app.core.migration_middleware import MigrationMiddleware
-from app.routers import api, pages
+from app.routers import api, mcp, pages
 from app.services.dockliner_service import DockLinerService
 
 
@@ -20,6 +20,7 @@ def create_app() -> FastAPI:
     app.mount("/static", StaticFiles(directory="app/static"), name="static")
     app.include_router(pages.router)
     app.include_router(api.router)
+    app.include_router(mcp.router)
     # Dispose of failed/stale/superseded downloads in the background. Started on
     # startup (served worker only), not at import: main.py also imports the app in
     # the auto-reloader process, which must not run a second cleanup thread.

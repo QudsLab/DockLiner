@@ -4,6 +4,9 @@ from starlette.middleware.base import BaseHTTPMiddleware
 class NoCacheHTMLMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next):
         response = await call_next(request)
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
+        response.headers.setdefault("Referrer-Policy", "same-origin")
         content_type = response.headers.get("content-type", "")
         if "text/html" in content_type:
             response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
