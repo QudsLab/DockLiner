@@ -304,6 +304,17 @@ const DLUpdate = (() => {
       $('upd-progress').hidden = true; closeBtn.disabled = false; runBtn.disabled = false;
       return;
     }
+    if(ok){
+      try{  // it answers again, but maybe because it went back to the previous version
+        const st = await (await fetch('/api/system/update/status', {cache:'no-store'})).json();
+        if(st.state === 'error'){
+          renderLog(st.log);
+          setStep(st.error || 'Update failed', 'error');
+          $('upd-progress').hidden = true; closeBtn.disabled = false;
+          return;
+        }
+      }catch(e){}
+    }
     if(!ok){
       setStep('DockLiner did not come back within 3 minutes. Check the server logs.', 'error');
       $('upd-progress').hidden = true; closeBtn.disabled = false;

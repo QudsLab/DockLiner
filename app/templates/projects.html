@@ -117,22 +117,65 @@ async function quickUpdate(btn, id, name){
 }
 
 function deleteProject(id, name){
-  showConfirmModal('Delete project?', 'Delete ' + name + '? This cannot be undone.', 'Delete', 'btn-danger', async ()=>{
+  showConfirmModal('Delete project?', 'The folder of ' + name + ' is deleted. Its files and volumes are backed up first, so you can bring it back from this page.', 'Delete', 'btn-danger', async ()=>{
+    showToast('Backing up and deleting ' + name + '...', 'success');
     const r = await fetch('/api/projects/'+id, {method:'DELETE'});
     const d = await r.json().catch(()=>({}));
     if(r.ok){
       showToast('Project deleted', 'success');
       document.querySelectorAll('[data-pid="'+id+'"]').forEach(el => el.remove());
       softRefresh();
+      loadDeleted();
     } else {
       showToast('Delete failed: '+(d.detail||r.statusText), 'error');
     }
   });
 }
 
+async function loadDeleted(){
+  const r = await fetch('/api/deleted-projects', {cache:'no-store'});
+  if(!r.ok) return;
+  const items = (await r.json()).projects;
+  document.getElementById('deletedProjects').hidden = !items.length;
+  document.getElementById('deletedList').innerHTML = items.map(d => `
+    <div class="deleted-row" data-key="${escapeHtml(d.key)}">
+      <div><strong>${escapeHtml(d.name)}</strong><span>Deleted ${escapeHtml(timeAgo(d.backup.created_at))}, backup ${(d.size/1048576).toFixed(1)} MB</span></div>
+      <button class="btn btn-secondary btn-sm" onclick="undelete(this)">Bring back</button>
+      <button class="btn btn-danger btn-sm" onclick="purgeDeleted(this)">Delete backup</button>
+    </div>`).join('');
+}
+async function undelete(btn){
+  btn.disabled = true;
+  const r = await fetch('/api/deleted-projects/'+encodeURIComponent(btn.closest('.deleted-row').dataset.key)+'/restore', {method:'POST'});
+  const d = await r.json().catch(()=>({}));
+  if(r.ok) location.href = '/projects/' + d.project_id;
+  else { btn.disabled = false; showToast(d.detail || 'Failed', 'error'); }
+}
+function purgeDeleted(btn){
+  const key = btn.closest('.deleted-row').dataset.key;
+  showConfirmModal('Delete this backup?', 'The project can then no longer be brought back.', 'Delete', 'btn-danger', async () => {
+    const r = await fetch('/api/deleted-projects/'+encodeURIComponent(key), {method:'DELETE'});
+    showToast(r.ok ? 'Backup deleted' : 'Delete failed', r.ok ? 'success' : 'error');
+    loadDeleted();
+  });
+}
+loadDeleted();
+
 // Keep status pills current without reloading.
 autoRefresh(15000, () => softRefresh());
 </script>
+
+<section id="deletedProjects" hidden>
+<style>
+.deleted-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:12px 0;border-top:1px solid var(--hairline)}
+.deleted-row > div{flex:1;min-width:180px;overflow-wrap:anywhere}
+.deleted-row strong{display:block;font-size:14px;color:var(--ink)}
+.deleted-row span{font-size:12px;color:var(--muted)}
+</style>
+<h2 class="section-title" style="margin-top:28px;">Deleted projects</h2>
+<p class="section-subtitle">Files and volumes were backed up before the delete.</p>
+<div id="deletedList"></div>
+</section>
 
 {% if orphan_projects %}
 <style>

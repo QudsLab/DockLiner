@@ -27,6 +27,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from app.core.config import settings
+
 ROOT = Path(__file__).resolve().parent.parent.parent
 STATE_FILE = ROOT / "logs" / "self_update.json"
 HELPER = ROOT / "scripts" / "self_update.py"
@@ -200,7 +202,7 @@ class SelfUpdateService:
         cls._log(state, f"ERROR: {msg}")
 
     @classmethod
-    def _backup(cls, state: Dict[str, Any], commit: str, keep: int = 5) -> None:
+    def _backup(cls, state: Dict[str, Any], commit: str, keep: int = 5) -> bool:
         """Same layout as upgrade.sh: backups/upgrade_<time>/ with .env, SQLite db, commit id."""
         import shutil
         import sqlite3
@@ -228,8 +230,27 @@ class SelfUpdateService:
             old = sorted((ROOT / "backups").glob("upgrade_*"), reverse=True)[keep:]
             for o in old:
                 shutil.rmtree(o, ignore_errors=True)
-        except Exception as e:  # a failed backup should not block the update, but say so
-            cls._log(state, f"warning: backup failed: {e}")
+            state["backup"] = str(dest)
+            return True
+        except Exception as e:
+            cls._fail(state, f"backup failed, so nothing was updated: {e}")
+            return False
+
+    @staticmethod
+    def _start_outside_service(helper: List[str]) -> bool:
+        """systemd kills everything a service started when it restarts it, the update helper
+        too. As a unit of its own it survives, and can go back if the new version fails."""
+        import shutil
+        if os.name == "nt" or not os.environ.get("INVOCATION_ID") or not shutil.which("systemd-run"):
+            return False
+        keep = [f"--setenv={k}={v}" for k, v in os.environ.items()
+                if k in ("PATH", "HOME", "LANG", "PYTHONPATH", "VIRTUAL_ENV", "DOCKLINER_SERVICE") and v]
+        try:
+            r = subprocess.run(["systemd-run", "--quiet", "--collect", f"--unit=dockliner-update-{int(time.time())}",
+                                f"--working-directory={ROOT}", *keep, "--", *helper], capture_output=True, timeout=20)
+            return r.returncode == 0
+        except Exception:
+            return False
 
     @classmethod
     def _pip_install(cls, state: Dict[str, Any], upstream: str) -> bool:
@@ -276,7 +297,8 @@ class SelfUpdateService:
             state["to_commit"] = info.get("remote_commit")
             cls._log(state, f"updating {info.get('commit')} -> {info.get('remote_commit')} ({info['behind']} commit(s))")
 
-            cls._backup(state, info.get("commit") or "")
+            if not cls._backup(state, info.get("commit") or ""):
+                return
 
             if info.get("requirements_changed") and not cls._pip_install(state, upstream):
                 return
@@ -291,7 +313,14 @@ class SelfUpdateService:
                 kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW
             else:
                 kwargs["start_new_session"] = True
-            subprocess.Popen([sys.executable, str(HELPER), upstream, str(os.getpid())], **kwargs)
+            host = str(settings.HOST or "").split(",")[0].strip()
+            host = "127.0.0.1" if host in ("", "0.0.0.0", "::") else f"[{host}]" if ":" in host else host
+            state["ping"] = f"http://{host}:{os.environ.get('DOCKLINER_PORT') or settings.PORT}/api/ping"
+            state["requirements_changed"] = bool(info.get("requirements_changed"))
+            cls._write_state(state)
+            helper = [sys.executable, str(HELPER), upstream, str(os.getpid())]
+            if not cls._start_outside_service(helper):
+                subprocess.Popen(helper, **kwargs)
         except Exception as e:
             cls._fail(state, f"{type(e).__name__}: {e}")
         finally:

@@ -621,6 +621,8 @@ class DeployService:
         log_line, log_status = DeployService._make_logger(project.id, "build", op_key)
         try:
             log_status("running", "[BUILD] preparing source...")
+            from app.services.backup_service import Guard
+            Guard(project, log_line).begin()  # keeps the source from before for a later rollback
             try:
                 DeployService._sync_source(project, token)
                 DeployService._persist_edited_files(project)
@@ -667,6 +669,9 @@ class DeployService:
     def quick_deploy_stream(project, op_key: str, token: Optional[str] = None):
         log_line, log_status = DeployService._make_logger(project.id, "deploy", op_key)
         try:
+            from app.services.backup_service import Guard
+            guard = Guard(project, log_line)
+            guard.begin()
             log_status("running", "[DEPLOY] preparing source...")
             try:
                 DeployService._sync_source(project, token)
@@ -675,40 +680,12 @@ class DeployService:
                 log_status("error", f"[DEBUG] prepare error: {type(e).__name__}: {e}")
                 return
 
-            deploy_path = Path(project.deploy_path)
-            if project.deploy_commands:
-                log_status("running", "[DEPLOY] running quick deploy commands...")
-                for cmd in project.deploy_commands:
-                    cmd = str(cmd).strip()
-                    if not cmd or cmd.startswith('#'):
-                        continue
-                    log_line(f"$ {cmd}")
-                    rc = DeployService._run_with_stream(["bash", "-c", cmd], str(deploy_path), log_line)
-                    if rc != 0:
-                        log_status("error", f"command failed: {cmd}")
-                        return
-                DeployService.remember_deployed(project)
-                log_status("success", "[DEPLOY] done")
+            problem = DeployService._start_project(project, guard, log_line)
+            if problem:
+                log_status("error", f"[DEPLOY] {problem}")
                 return
-
-            log_status("running", "[DEPLOY] starting container...")
-            deploy_path = Path(project.deploy_path)
-            method = str(project.command_mode or project.deploy_method or "compose")
-            rc = 0
-            if method == "direct":
-                rc = DeployService._run_with_stream(["bash", "-c", str(project.direct_command or "")], str(deploy_path), log_line)
-            elif method == "compose":
-                rc = DeployService._run_with_stream(["docker", "compose", "-f", str(project.compose_file or "compose.yml"), "up", "-d", "--build"], str(deploy_path), log_line)
-            else:
-                rc = DeployService._run_with_stream(["docker", "run", "-d", "--name", project.name, project.name], str(deploy_path), log_line)
-            if rc != 0:
-                log_status("error", "[DEPLOY] failed")
-                return
-            if method in ("compose", "direct"):  # `docker run` reuses the last built image
-                DeployService.remember_deployed(project)
-            log_status("success", "[DEPLOY] container started")
+            log_status("success", "[DEPLOY] done")
             from app.services.project_status_service import ProjectStatusService
-            from app.core.db import SessionLocal
             db = SessionLocal()
             try:
                 ProjectStatusService.record_deployed_fingerprint(db, project)
@@ -716,6 +693,27 @@ class DeployService:
                 db.close()
         except Exception as e:
             log_status("error", f"[DEPLOY] unhandled exception: {type(e).__name__}: {e}")
+
+    @staticmethod
+    def _start_project(project, guard, log_line) -> Optional[str]:
+        """Build what is needed and start; returns None on success, else what went wrong."""
+        method = str(project.command_mode or project.deploy_method or "compose")
+        cwd = str(project.deploy_path)
+        if project.deploy_commands:
+            problem = DeployService._custom(project, guard, log_line, lambda: DeployService._run_commands(
+                project.deploy_commands, Path(cwd), log_line, lambda _s, m: log_line(m)))
+        elif method == "direct":
+            problem = DeployService._custom(project, guard, log_line, lambda: DeployService._run_with_stream(
+                ["bash", "-c", str(project.direct_command or "")], cwd, log_line) == 0)
+        else:
+            if method == "compose" and DeployService._run_with_stream(
+                    ["docker", "compose", "-f", str(project.compose_file or "compose.yml"), "build"], cwd, log_line) != 0:
+                guard.cancel()
+                return "build failed; the previous version is still running"
+            problem = DeployService._replace(project, guard, log_line)
+        if not problem and (project.deploy_commands or method != "dockerfile"):  # `docker run` reuses the last built image
+            DeployService.remember_deployed(project)
+        return problem
 
     @staticmethod
     def _run_commands(cmds, deploy_path: Path, log_line, log_status) -> bool:
@@ -768,19 +766,104 @@ class DeployService:
             db.close()
 
     @staticmethod
-    def update_stream(project, op_key: str, token: Optional[str] = None, force: bool = False):
+    def _swap_container(name: str, cwd: str, log_line) -> tuple:
+        """`docker run` again under the same name. The old container is set aside, not removed,
+        and its volumes and folders are attached to the new one, so no data is left behind."""
+        def docker(*args) -> subprocess.CompletedProcess:
+            return subprocess.run(["docker", *args], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
+        aside = f"{name}-previous"
+        exists = lambda n: docker("container", "inspect", n).returncode == 0
+        if exists(aside):  # left by an interrupted deploy
+            if exists(name):
+                docker("rm", "-f", aside)
+            else:
+                docker("rename", aside, name)
+        had_old = exists(name)
+        if had_old:
+            log_line(f"$ docker stop {name}")
+            docker("stop", name)
+            r = docker("rename", name, aside)
+            if r.returncode != 0:
+                docker("start", name)
+                log_line(r.stderr.strip())
+                return 1, had_old
+        cmd = ["docker", "run", "-d", "--name", name] + (["--volumes-from", aside] if had_old else []) + [name]
+        return DeployService._run_with_stream(cmd, cwd, log_line), had_old
+
+    @staticmethod
+    def _swap_back(name: str) -> bool:
+        for args in (["rm", "-f", name], ["rename", f"{name}-previous", name], ["start", name]):
+            r = subprocess.run(["docker", *args], capture_output=True, timeout=120)
+            if r.returncode != 0 and args[0] != "rm":
+                return False
+        return True
+
+    @staticmethod
+    def _replace(project, guard, log_line, force: bool = False) -> Optional[str]:
+        """Back up the data, start the new containers and watch them. When they fail, the
+        previous version is put back. Returns None on success, else what happened."""
+        from app.services.backup_service import BackupError, watch
+        method = str(project.command_mode or project.deploy_method or "compose")
+        cwd = str(project.deploy_path)
+        try:
+            guard.save_data()
+        except (BackupError, OSError) as e:
+            guard.cancel()
+            return f"backup failed: {e}. Nothing was replaced; the previous version is still in place"
+        had_old = False
+        if method == "compose":
+            cmd = ["docker", "compose", "-f", str(project.compose_file or "compose.yml"), "up", "-d", "--remove-orphans"]
+            rc = DeployService._run_with_stream(cmd + (["--force-recreate"] if force else []), cwd, log_line)
+        else:
+            rc, had_old = DeployService._swap_container(str(project.name), cwd, log_line)
+        try:
+            reason = "the containers could not be started" if rc != 0 else watch(project, log_line, guard.tolerate)
+        except BackupError as e:  # Docker stopped answering: don't guess, change nothing more
+            return f"the new version was started, but could not be checked: {e}"
+        if reason:
+            back = had_old and DeployService._swap_back(str(project.name))
+            return f"{reason}. {guard.roll_back(reason, running=back)}"
+        if had_old:
+            subprocess.run(["docker", "rm", "-f", f"{project.name}-previous"], capture_output=True, timeout=120)
+        guard.done()
+        return None
+
+    @staticmethod
+    def _custom(project, guard, log_line, run) -> Optional[str]:
+        """Custom commands: DockLiner can't know what they start, so the data is saved first
+        but a failure is only reported, not rolled back."""
+        from app.services.backup_service import BackupError
+        try:
+            guard.save_data()
+        except (BackupError, OSError) as e:
+            guard.cancel()
+            return f"backup failed: {e}. Nothing was run"
+        if not run():
+            return "a command failed." + (f" Data from before is in backup {guard.backup_id}" if guard.backup_id else "")
+        guard.done()
+        return None
+
+    @staticmethod
+    def update_stream(project, op_key: str, token: Optional[str] = None, force: bool = False, ref: Optional[str] = None, backup: bool = True):
         """One-click update: pull the latest source, rebuild, and recreate the running app.
 
         The build runs before the old containers are touched, so a failed build
-        leaves the current version running.
+        leaves the current version running. Then the data is backed up, and a new
+        version that doesn't stay up is replaced by the previous one.
         """
         project = DeployService._own_copy(project)
         log_line, log_status = DeployService._make_logger(project.id, "update", op_key)
         try:
+            from app.services.backup_service import Guard, set_fields
+            guard = Guard(project, log_line, backup)
+            guard.begin()
+            if ref:
+                set_fields(project, {"branch": ref})
             log_status("running", "[UPDATE] 1/3 pulling latest source...")
             try:
                 pulled = DeployService.pull_latest(project, token, log_line)
             except Exception as e:
+                guard.cancel()
                 log_status("error", f"[UPDATE] pull failed: {type(e).__name__}: {e}")
                 return
 
@@ -798,6 +881,7 @@ class DeployService:
                 if not changed:
                     running = DeployService._is_running(project)
                     if running is not False:
+                        guard.cancel()
                         log_status("success", "[UPDATE] already up to date; nothing changed, so no rebuild or redeploy was needed")
                         return
                     log_line("[UPDATE] no new changes, but the app isn't running; starting it")
@@ -807,43 +891,30 @@ class DeployService:
 
             if project.build_commands or project.deploy_commands:
                 log_status("running", "[UPDATE] 2/3 running build commands...")
-                if not DeployService._run_commands(project.build_commands, deploy_path, log_line, log_status):
+                if not DeployService._run_commands(project.build_commands, deploy_path, log_line, lambda _s, m: log_line(m)):
+                    guard.cancel()
+                    log_status("error", "[UPDATE] a build command failed; the deploy was not started")
                     return
                 log_status("running", "[UPDATE] 3/3 running deploy commands...")
-                if not DeployService._run_commands(project.deploy_commands, deploy_path, log_line, log_status):
-                    return
-            elif method == "compose":
-                compose = ["docker", "compose", "-f", str(project.compose_file or "compose.yml")]
-                log_status("running", "[UPDATE] 2/3 docker compose build --pull ...")
-                rc = DeployService._run_with_stream(compose + ["build", "--pull"], str(deploy_path), log_line)
-                if rc != 0:
+                problem = DeployService._custom(project, guard, log_line, lambda: DeployService._run_commands(
+                    project.deploy_commands, deploy_path, log_line, lambda _s, m: log_line(m)))
+            elif method in ("compose", "dockerfile"):
+                build = (["docker", "compose", "-f", str(project.compose_file or "compose.yml"), "build", "--pull"] if method == "compose"
+                         else ["docker", "build", "--pull", "-t", project.name, "."])
+                log_status("running", f"[UPDATE] 2/3 {'docker compose build' if method == 'compose' else 'docker build'} --pull ...")
+                if DeployService._run_with_stream(build, str(deploy_path), log_line) != 0:
+                    guard.cancel()
                     log_status("error", "[UPDATE] build failed; the previous version is still running")
                     return
-                log_status("running", "[UPDATE] 3/3 recreating containers...")
-                up = compose + ["up", "-d", "--remove-orphans"] + (["--force-recreate"] if force else [])
-                rc = DeployService._run_with_stream(up, str(deploy_path), log_line)
-                if rc != 0:
-                    log_status("error", "[UPDATE] failed to start the new containers")
-                    return
-            elif method == "dockerfile":
-                log_status("running", "[UPDATE] 2/3 docker build --pull ...")
-                rc = DeployService._run_with_stream(["docker", "build", "--pull", "-t", project.name, "."], str(deploy_path), log_line)
-                if rc != 0:
-                    log_status("error", "[UPDATE] build failed; the previous version is still running")
-                    return
-                log_status("running", "[UPDATE] 3/3 replacing container...")
-                DeployService._run_with_stream(["docker", "rm", "-f", project.name], str(deploy_path), log_line)
-                # Same command as Deploy / Quick Deploy, so an update never changes how it runs.
-                rc = DeployService._run_with_stream(["docker", "run", "-d", "--name", project.name, project.name], str(deploy_path), log_line)
-                if rc != 0:
-                    log_status("error", "[UPDATE] failed to start the new container")
-                    return
+                log_status("running", "[UPDATE] 3/3 replacing the containers...")
+                problem = DeployService._replace(project, guard, log_line, force)
             else:
                 log_status("running", "[UPDATE] 2/3 running direct command...")
-                rc = DeployService._run_with_stream(["bash", "-c", str(project.direct_command or "")], str(deploy_path), log_line)
-                if rc != 0:
-                    log_status("error", "[UPDATE] direct command failed")
-                    return
+                problem = DeployService._custom(project, guard, log_line, lambda: DeployService._run_with_stream(
+                    ["bash", "-c", str(project.direct_command or "")], str(deploy_path), log_line) == 0)
+            if problem:
+                log_status("error", f"[UPDATE] {problem}")
+                return
 
             from app.services.project_status_service import ProjectStatusService
             db = SessionLocal()
@@ -859,32 +930,6 @@ class DeployService:
             log_status("error", f"[UPDATE] unhandled exception: {type(e).__name__}: {e}")
 
     @staticmethod
-    def up_stream(project, op_key: str):
-        log_line, log_status = DeployService._make_logger(project.id, "deploy", op_key)
-        try:
-            if project.deploy_commands:
-                log_status("success", "[DEPLOY] custom deploy commands handled in build step")
-                return
-            log_status("running", "[DEPLOY] starting container...")
-            deploy_path = Path(project.deploy_path)
-            method = str(project.command_mode or project.deploy_method or "compose")
-            rc = 0
-            if method == "direct":
-                rc = DeployService._run_with_stream(["bash", "-c", str(project.direct_command or "")], str(deploy_path), log_line)
-            elif method == "compose":
-                rc = DeployService._run_with_stream(["docker", "compose", "-f", str(project.compose_file or "compose.yml"), "up", "-d", "--build"], str(deploy_path), log_line)
-            else:
-                rc = DeployService._run_with_stream(["docker", "run", "-d", "--name", project.name, project.name], str(deploy_path), log_line)
-            if rc != 0:
-                log_status("error", "[DEPLOY] failed")
-                return
-            if method in ("compose", "direct"):
-                DeployService.remember_deployed(project)
-            log_status("success", "[DEPLOY] container started")
-        except Exception as e:
-            log_status("error", f"[DEPLOY] unhandled exception: {type(e).__name__}: {e}")
-
-    @staticmethod
     def build(project, token: Optional[str] = None) -> list:
         logs = ["[BUILD] preparing source..."]
         try:
@@ -897,20 +942,6 @@ class DeployService:
         deploy_path = Path(project.deploy_path)
         method = str(project.command_mode or project.deploy_method or "compose")
         DeployService._debug(logs, f"command_mode={method} compose_file={project.compose_file} deploy_path={deploy_path}")
-
-        if project.deploy_commands:
-            logs.append("[BUILD] running custom deploy commands...")
-            for cmd in project.deploy_commands:
-                cmd = str(cmd).strip()
-                if not cmd or cmd.startswith('#'):
-                    continue
-                logs.append(f"$ {cmd}")
-                rc, out = DockLinerService.run_shell_command(str(deploy_path), cmd)
-                logs.append(out)
-                if rc != 0:
-                    raise RuntimeError(f"command failed: {cmd}\n{out}")
-            logs.append("[BUILD] done")
-            return logs
 
         if method == "direct":
             logs.append("[BUILD] running direct command...")
@@ -929,31 +960,31 @@ class DeployService:
         return logs
 
     @staticmethod
-    def up(project) -> list:
-        if project.deploy_commands:
-            return ["[DEPLOY] custom deploy commands handled in build step"]
+    def up(project, guard) -> list:
         logs = ["[DEPLOY] starting container..."]
-        deploy_path = Path(project.deploy_path)
-        method = str(project.command_mode or project.deploy_method or "compose")
-        DeployService._debug(logs, f"up command_mode={method} compose_file={project.compose_file}")
-        if method == "direct":
-            rc, out = DockLinerService.run_shell_command(str(deploy_path), str(project.direct_command or ""))
-        elif method == "compose":
-            rc, out = DockLinerService.compose_up(str(deploy_path), project.compose_file)
-        else:
-            rc, out = DockLinerService.run_image(project.name, 0)
-        logs.append(out)
-        DeployService._debug(logs, f"deploy rc={rc}")
-        if rc != 0:
-            raise RuntimeError("deploy failed: " + out)
+        problem = DeployService._start_project(project, guard, logs.append)
+        if problem:
+            raise RuntimeError("\n".join(logs) + "\ndeploy failed: " + problem)
         logs.append("[DEPLOY] container started")
         return logs
 
     @staticmethod
     def quick_deploy(project, token: Optional[str] = None) -> list:
-        logs = DeployService.build(project, token)
-        logs += DeployService.up(project)
-        return logs
+        from app.services.backup_service import Guard
+        logs: list = []
+        guard = Guard(project, logs.append)
+        guard.begin()
+        method = str(project.command_mode or project.deploy_method or "compose")
+        if project.deploy_commands or method == "direct":  # these build and start in one go
+            DeployService._sync_source(project, token)
+            DeployService._persist_edited_files(project)
+        else:
+            try:
+                logs += DeployService.build(project, token)
+            except Exception:
+                guard.cancel()
+                raise
+        return logs + DeployService.up(project, guard)
 
     @staticmethod
     def deploy_project(project, token: Optional[str], db) -> Deployment:

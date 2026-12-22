@@ -372,6 +372,8 @@ class DockLinerService:
                 log_status("error", f"docker compose up exited {rc}")
                 return
             log_line("[START] containers up")
+            from app.services.backup_service import note_started
+            note_started(project)
             # Stream a short tail of compose logs so the user sees the app booting.
             try:
                 logs = cls.compose_logs(project_path, compose_file, tail=30)

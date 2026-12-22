@@ -25,6 +25,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from app.core.config import is_port_free, settings
 from app.core.db import PENDING_MIGRATION_OPS, SessionLocal
 from app.models.project import AccessToken, OperationLog, Project
+from app.services import backup_service as backups
 from app.services.deploy_service import DeployService, claim_project, release_project, run_claimed
 from app.services.dockliner_service import DockLinerService
 from app.services.file_scanner import scan_local_dir
@@ -97,6 +98,23 @@ class MoveArgs(ProjectArg):
 class DeployArgs(ProjectArg):
     ref: Optional[str] = Field(None, max_length=200, description="Branch, tag or full commit SHA. Omit to keep the current one")
     force: bool = Field(False, description="Rebuild and recreate even when nothing changed")
+    backup: bool = Field(True, description="Back up the volumes and the project folder before the containers are replaced. Only pass false when the user agrees")
+
+
+class BackupArgs(ProjectArg):
+    note: str = Field("", max_length=200)
+
+
+class RestoreArgs(ProjectArg):
+    backup_id: str = Field(max_length=40, description="id from list_backups")
+
+
+class HistoryArgs(ProjectArg):
+    path: str = Field("", max_length=1000, description="Only copies of this path")
+
+
+class RestoreFileArgs(ProjectArg):
+    copy_id: str = Field(max_length=40, description="id from file_history")
 
 
 class CreateArgs(Args):
@@ -201,8 +219,14 @@ def _repo_access(db, owner: str, repo: str) -> Tuple[Optional[int], Optional[str
         try:
             return (tok.id if tok else None), secret, _github(f"/repos/{owner}/{repo}", secret).get("default_branch")
         except urllib.error.HTTPError as e:
-            if e.code == 403 and tok is None:  # anonymous rate limit: let git decide
-                return None, None, None
+            if e.code in (403, 429) and tok is None:  # anonymous API limit: ask with git instead
+                try:
+                    r = subprocess.run(["git", "ls-remote", "--symref", f"https://github.com/{owner}/{repo}.git", "HEAD"], capture_output=True, text=True,
+                                       timeout=30, env={**os.environ, "GIT_TERMINAL_PROMPT": "0", "GCM_INTERACTIVE": "never"})
+                except (OSError, subprocess.TimeoutExpired):
+                    return None, None, None
+                head = re.search(r"^ref: refs/heads/(\S+)\s+HEAD", r.stdout, re.M)
+                return None, None, head[1] if head else None
         except (OSError, ValueError):
             raise ToolError("GitHub can't be reached from the server")
     raise ToolError("Repository not found, or none of the GitHub tokens saved in DockLiner can read it")
@@ -247,9 +271,18 @@ def _mirror_field(p: Project, name: str) -> Optional[str]:
     return None
 
 
+def _keep(p: Project, target: Path, action: str) -> Optional[str]:
+    try:
+        return backups.keep_file(p, target, action)
+    except (backups.BackupError, OSError) as e:
+        raise ToolError(f"Not changed: {e}")
+
+
 def _save(db, p: Project, target: Path, name: str, data: bytes) -> None:
     if len(data) > MAX_FILE:
         raise ToolError("File is larger than 1 MB")
+    if target.is_file() and target.read_bytes() != data:
+        _keep(p, target, "edit")
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_bytes(data)  # in place: replacing the inode would detach bind-mounted files
     field = _mirror_field(p, name)
@@ -446,8 +479,10 @@ def delete_file(db, a: DeleteArgs) -> Any:
     if target.is_dir():
         if any(target.iterdir()) and not a.recursive:
             raise ToolError("Folder is not empty; pass recursive=true to delete everything in it")
+        copy = _keep(p, target, "delete")
         shutil.rmtree(target)
     elif target.exists():
+        copy = _keep(p, target, "delete")
         target.unlink()
         field = _mirror_field(p, name)
         if field:
@@ -455,7 +490,20 @@ def delete_file(db, a: DeleteArgs) -> Any:
             db.commit()
     else:
         raise ToolError("File not found")
-    return {"deleted": name}
+    return {"deleted": name, "copy_id": copy, "undo": "restore_file with this copy_id"}
+
+
+def file_history(db, a: HistoryArgs) -> Any:
+    return backups.file_history(_find(db, a.project).id, a.path)
+
+
+def restore_file(db, a: RestoreFileArgs) -> Any:
+    p = _unlocked(_find(db, a.project))
+    _root(p)
+    try:
+        return {"restored": backups.restore_file(db, p, a.copy_id)}
+    except (backups.BackupError, OSError) as e:
+        raise ToolError(str(e))
 
 
 def move_file(db, a: MoveArgs) -> Any:
@@ -484,20 +532,29 @@ def deploy(db, a: DeployArgs) -> Any:
         if p.source_type != "github" or not p.github_repo_url:
             raise ToolError("Only GitHub projects can switch version")
         ref = _check_ref(a.ref)
-
-        def run(copy, op_key, token, force):
-            s = SessionLocal()
-            try:
-                s.query(Project).filter(Project.id == copy.id).update({"branch": ref})
-                s.commit()
-            finally:
-                s.close()
-            DeployService.update_stream(copy, op_key, token, force)
     else:
-        run = DeployService.update_stream
-    out = _start(p, "An update", run, _token(db, p)[1], a.force)
+        ref = None
+    out = _start(p, "An update", DeployService.update_stream, _token(db, p)[1], a.force, ref=ref, backup=a.backup)
     out.update(ref=a.ref or previous, previous_ref=previous)
     return out
+
+
+def list_backups(db, a: ProjectArg) -> Any:
+    p = _find(db, a.project)
+    return {"automatic": backups.auto_enabled(p.id), "backups": backups.list_backups(p.id)}
+
+
+def create_backup(db, a: BackupArgs) -> Any:
+    return _start(_unlocked(_find(db, a.project)), "A backup", backups.operation, "backup", a.note or "over MCP")
+
+
+def restore_backup(db, a: RestoreArgs) -> Any:
+    p = _unlocked(_find(db, a.project))
+    try:
+        backups.get_meta(backups.home(p.id), a.backup_id)
+    except backups.BackupError as e:
+        raise ToolError(str(e))
+    return _start(p, "A restore", backups.operation, "restore", a.backup_id)
 
 
 def _lifecycle(what: str, fn_name: str, **kwargs) -> Callable:
@@ -775,9 +832,14 @@ TOOLS: Dict[str, Tuple[str, Any, Callable, str, bool, bool]] = {
     "read_file": ("files", ReadArgs, read_file, "Read a text file in a project. .env files contain secrets.", True, False),
     "write_file": ("files", WriteArgs, write_file, "Create or replace a text file. Takes effect on the next deploy. .env, Dockerfile and the compose file keep the edit across deploys; other files are replaced when the repository changes them.", False, True),
     "edit_file": ("files", EditArgs, edit_file, "Replace exact text in a file. Same rules as write_file.", False, True),
-    "delete_file": ("files", DeleteArgs, delete_file, "Permanently delete a file or folder in a project.", False, True),
+    "delete_file": ("files", DeleteArgs, delete_file, "Delete a file or folder in a project. A copy is kept; undo with restore_file.", False, True),
     "move_file": ("files", MoveArgs, move_file, "Move or rename a file or folder in a project.", False, False),
-    "deploy": ("deploy", DeployArgs, deploy, "Pull, build and start a project, optionally at another version. To roll back, deploy previous_ref.", False, True),
+    "file_history": ("files", HistoryArgs, file_history, "Copies kept of project files before they were edited, deleted or rolled back.", True, False),
+    "restore_file": ("files", RestoreFileArgs, restore_file, "Put a kept copy of a file or folder back. The current one is kept too.", False, True),
+    "list_backups": ("deploy", ProjectArg, list_backups, "Backups of a project's folder and volumes.", True, False),
+    "create_backup": ("deploy", BackupArgs, create_backup, "Back up a project's folder and volumes. The app is paused while copying.", False, False),
+    "restore_backup": ("deploy", RestoreArgs, restore_backup, "Put a project's files, volumes and version back as in a backup. Data written since then is replaced; it is saved as a new backup first. Confirm with the user.", False, True),
+    "deploy": ("deploy", DeployArgs, deploy, "Pull, build and start a project, optionally at another version. Data is backed up first, and a new version that does not stay up is rolled back by itself. To go back later, deploy previous_ref (keeps current data) or use restore_backup.", False, True),
     "start": ("deploy", ProjectArg, _lifecycle("A start", "compose_up_stream"), "Start a compose project.", False, False),
     "stop": ("deploy", ProjectArg, _lifecycle("A stop", "compose_down_stream"), "Stop a compose project (volumes are kept).", False, True),
     "restart": ("deploy", ProjectArg, _lifecycle("A restart", "compose_up_stream", down_first=True), "Stop and start a compose project.", False, True),

@@ -4,7 +4,8 @@ Usage: python scripts/restart.py <server-pid>
 
 <server-pid> is the uvicorn worker. With reload=True its parent is the
 reloader running main.py, so the whole tree (reloader + worker) is stopped
-before a fresh main.py is launched.
+before a fresh main.py is launched. With -1, every process running this
+folder's main.py is stopped instead (a failed start whose pid is unknown).
 """
 import json
 import os
@@ -86,8 +87,18 @@ time.sleep(1)
 
 victims = []
 table = {}
+# Never stop this script, or the update helper if that is what started it (when the
+# Restart button runs this script, its parent is the server worker: that one goes).
+# Their children are spared too: on Windows one of them is the console they need.
+spare = {SELF_PID}
 if TARGET_PID:
     table = _table()
+    if TARGET_PID == -1:
+        main_py = os.path.normcase(os.path.join(ROOT, "main.py"))
+        TARGET_PID = next((pid for pid, (_p, cmd) in table.items()
+                           if main_py in os.path.normcase(cmd) and pid != SELF_PID), 0)
+    if "self_update.py" in table.get(os.getppid(), (0, ""))[1]:
+        spare.add(os.getppid())
     if TARGET_PID in table:
         root = TARGET_PID
         parent = table[TARGET_PID][0]
@@ -96,15 +107,10 @@ if TARGET_PID:
         victims = [root]
         frontier = [root]
         while frontier:  # all descendants
-            kids = [pid for pid, (ppid, _c) in table.items() if ppid in frontier and pid not in victims]
+            kids = [pid for pid, (ppid, _c) in table.items() if ppid in frontier and pid not in victims and pid not in spare]
             victims += kids
             frontier = kids
 
-# Never stop this script, or the update helper if that is what started it (when the
-# Restart button runs this script, its parent is the server worker: that one goes).
-spare = {SELF_PID}
-if TARGET_PID and "self_update.py" in table.get(os.getppid(), (0, ""))[1]:
-    spare.add(os.getppid())
 victims = [pid for pid in victims if pid not in spare]
 for pid in victims:
     _kill(pid)

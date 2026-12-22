@@ -96,6 +96,14 @@
 .status-tag.success{background:rgba(34,197,94,.15);color:#22c55e}
 .status-tag.error{background:rgba(239,68,68,.15);color:#ef4444}
 .status-tag.running{background:rgba(255,115,0,.12);color:var(--primary)}
+.backups-card{margin-top:16px}
+.backups-head{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.backups-head h4{margin:0;flex:1}
+.backups-auto{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--ink);cursor:pointer;min-height:32px}
+.backups-note{margin:6px 0 12px;font-size:12px;color:var(--muted);max-width:75ch}
+.backups-card details{margin-top:12px}
+.backups-card summary{cursor:pointer;font-size:13px;color:var(--ink);padding:8px 0}
+.backup-missing{display:block;font-size:12px;color:#f59e0b;overflow-wrap:anywhere}
 .empty-history{display:flex;flex-direction:column;align-items:center;gap:6px;color:var(--muted);padding:20px}
 @media (max-width:768px){
   .manage-hero{flex-direction:column;align-items:stretch}
@@ -301,6 +309,27 @@
   </table>
 </div>
 
+<!-- Backups -->
+<div class="history-card backups-card" id="backupsCard">
+  <div class="backups-head">
+    <h4><span class="material-symbols-outlined">settings_backup_restore</span>Backups</h4>
+    <label class="backups-auto"><input type="checkbox" id="autoBackup" onchange="setAutoBackup(this)"> Back up before every deploy</label>
+    <button class="btn btn-secondary btn-sm" onclick="backupNow()">Back up now</button>
+  </div>
+  <p class="backups-note">Saves the project folder and Docker volumes. The app pauses while they are copied. If a new version doesn't stay up, the previous one is started again.</p>
+  <table class="history-table table">
+    <thead><tr><th>Made</th><th>Version</th><th>Reason</th><th>Size</th><th class="action-cell">Action</th></tr></thead>
+    <tbody id="backupsBody"></tbody>
+  </table>
+  <details id="fileHistory" hidden>
+    <summary>Changed and deleted files</summary>
+    <table class="history-table table">
+      <thead><tr><th>File</th><th>Time</th><th>Change</th><th class="action-cell">Action</th></tr></thead>
+      <tbody id="filesBody"></tbody>
+    </table>
+  </details>
+</div>
+
 <!-- Ports Modal -->
 <div id="modal-ports" class="modal-overlay" onclick="if(event.target===this)closeModal('ports')">
   <div class="modal" style="max-width:420px">
@@ -329,7 +358,7 @@
     <div class="modal-body">
       <label style="color:var(--muted);font-size:13px;display:block;margin-bottom:8px;">New project name</label>
       <input class="input" id="renameInput" value="{{ project.name }}" style="width:100%;">
-      <p style="margin:8px 0 0;color:var(--muted);font-size:12px;">Renaming also renames the project directory on disk.</p>
+      <p style="margin:8px 0 0;color:var(--muted);font-size:12px;">Renaming also renames the project directory on disk. The volumes and their data stay.</p>
     </div>
     <div class="modal-footer">
       <button class="btn btn-secondary btn-sm" onclick="closeModal('rename')">Cancel</button>
@@ -539,7 +568,7 @@ async function doPull(btn){
   });
 }
 
-const OP_LABELS = {deploy:'Quick Deploy', build:'Build', update:'Pull & Rebuild', start:'Start', restart:'Restart', stop:'Stop'};
+const OP_LABELS = {deploy:'Quick Deploy', build:'Build', update:'Pull & Rebuild', start:'Start', restart:'Restart', stop:'Stop', backup:'Backup', restore:'Restore'};
 function opLabel(t){ return OP_LABELS[t] || t; }
 
 function pullAndRebuild(btn, force){
@@ -714,6 +743,85 @@ async function viewOperation(opKey){
   box.innerHTML = d.lines.map(l => `<span class="live-line ${classForLine(l.line)} ${l.status}">${escapeHtml(l.line)}</span>`).join('');
   box.scrollTop = box.scrollHeight;
 }
+
+const BACKUP_KINDS = {deploy:'Before a deploy', manual:'Made by hand', 'before-restore':'Before a restore', deleted:'Before the project was deleted'};
+const FILE_ACTIONS = {edit:'Edited', delete:'Deleted', rollback:'Replaced by a rollback', restore:'Replaced by an older copy'};
+const fmtSize = b => b >= 1073741824 ? (b/1073741824).toFixed(1)+' GB' : b >= 1048576 ? (b/1048576).toFixed(1)+' MB' : Math.max(1, Math.round((b||0)/1024))+' KB';
+
+async function loadBackups(){
+  const r = await fetch('/api/projects/'+pid+'/backups', {cache:'no-store'});
+  if(!r.ok) return;
+  const d = await r.json();
+  document.getElementById('autoBackup').checked = d.auto;
+  document.getElementById('backupsBody').innerHTML = d.backups.map(b => `
+    <tr>
+      <td data-label="Made" title="${escapeHtml(new Date(b.created_at).toLocaleString())}">${escapeHtml(timeAgo(b.created_at))}</td>
+      <td data-label="Version">${escapeHtml(b.ref || '-')}</td>
+      <td data-label="Reason"><div>${escapeHtml(BACKUP_KINDS[b.kind] || b.kind)}${(b.not_included||[]).map(n => `<span class="backup-missing">Not included: ${escapeHtml(n)}</span>`).join('')}</div></td>
+      <td data-label="Size">${fmtSize(b.size)}</td>
+      <td class="action-cell">
+        <button class="btn btn-secondary btn-xs" onclick="restoreBackup('${b.id}')">Restore</button>
+        <button class="btn btn-danger btn-xs" onclick="deleteBackup('${b.id}')">Delete</button>
+      </td>
+    </tr>`).join('') || '<tr><td colspan="5"><div class="empty-history"><span>No backups yet. The first one is made before the next deploy.</span></div></td></tr>';
+  document.getElementById('fileHistory').hidden = !d.files.length;
+  document.getElementById('filesBody').innerHTML = d.files.map(f => `
+    <tr>
+      <td data-label="File" style="overflow-wrap:anywhere">${escapeHtml(f.path)}${f.is_dir ? '/' : ''}</td>
+      <td data-label="Time" title="${escapeHtml(new Date(f.created_at).toLocaleString())}">${escapeHtml(timeAgo(f.created_at))}</td>
+      <td data-label="Change">${escapeHtml(FILE_ACTIONS[f.action] || f.action)}</td>
+      <td class="action-cell"><button class="btn btn-secondary btn-xs" onclick="restoreFileCopy('${f.id}')">Put back</button></td>
+    </tr>`).join('');
+}
+
+async function followOperation(label, url){
+  openLivePanel(label, 'running');
+  const r = await fetch(url, {method:'POST'});
+  const d = await r.json().catch(()=>({}));
+  if(!r.ok){
+    setLiveStatus('error');
+    appendLine(d.detail || r.statusText, 'error');
+    showToast(d.detail || label + ' failed', 'error');
+    return;
+  }
+  liveOpKey = d.op_key;
+  liveOpType = d.op_type;
+  document.getElementById('liveOpKey').textContent = '#' + d.op_key;
+  connectLogStream(d.op_key, () => { loadBackups(); loadHistory(); refreshState(); });
+}
+
+function backupNow(){ followOperation('Backup', '/api/projects/'+pid+'/backups'); }
+
+function restoreBackup(id){
+  showConfirmModal('Restore this backup?', 'Files, volumes and version go back to this backup. Data written since then is replaced; it is saved as a new backup first. The app stops during the restore.', 'Restore', 'btn-danger',
+    async () => followOperation('Restore', '/api/projects/'+pid+'/backups/'+id+'/restore'));
+}
+
+function deleteBackup(id){
+  showConfirmModal('Delete this backup?', 'You can no longer go back to it.', 'Delete', 'btn-danger', async () => {
+    const r = await fetch('/api/projects/'+pid+'/backups/'+id, {method:'DELETE'});
+    const d = await r.json().catch(()=>({}));
+    showToast(r.ok ? 'Backup deleted' : (d.detail || 'Delete failed'), r.ok ? 'success' : 'error');
+    loadBackups();
+  });
+}
+
+async function setAutoBackup(box){
+  const r = await fetch('/api/projects/'+pid+'/backups/auto?on='+box.checked, {method:'PUT'});
+  const d = await r.json().catch(()=>({}));
+  if(!r.ok){ box.checked = !box.checked; showToast(d.detail || 'Not saved', 'error'); return; }
+  showToast(d.auto ? 'Backups are made before every deploy' : 'Deploys no longer back up the data', d.auto ? 'success' : 'warn');
+}
+
+function restoreFileCopy(id){
+  showConfirmModal('Put this copy back?', 'The current file is kept in this list too.', 'Put back', 'btn-primary', async () => {
+    const r = await fetch('/api/projects/'+pid+'/file-history/'+id+'/restore', {method:'POST'});
+    const d = await r.json().catch(()=>({}));
+    showToast(r.ok ? d.path + ' is back' : (d.detail || 'Failed'), r.ok ? 'success' : 'error');
+    loadBackups();
+  });
+}
+loadBackups();
 
 async function deleteOperation(opKey){
   showConfirmModal('Delete operation log?', 'This will permanently delete this operation log.', 'Delete', 'btn-danger', async ()=>{

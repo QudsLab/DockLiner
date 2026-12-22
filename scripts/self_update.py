@@ -3,13 +3,16 @@
 Usage: python scripts/self_update.py <upstream-ref> <server-pid>
 
 Runs outside the web server process so the reload triggered by new files
-can't interrupt it. Writes progress into logs/self_update.json.
+can't interrupt it. Writes progress into logs/self_update.json. When the new
+version doesn't answer after the restart, the previous one is put back.
 """
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
+import urllib.request
 from datetime import datetime
 from pathlib import Path
 
@@ -68,8 +71,8 @@ def restart_service(service):
         return False
 
 
-def restart_process():
-    subprocess.Popen([sys.executable, str(ROOT / "scripts" / "restart.py"), str(SERVER_PID)],
+def restart_process(pid=None):
+    subprocess.Popen([sys.executable, str(ROOT / "scripts" / "restart.py"), str(SERVER_PID if pid is None else pid)],
                      cwd=str(ROOT), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                      **({"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW}
                         if os.name == "nt" else {"start_new_session": True}))
@@ -116,11 +119,93 @@ def ff_keep_env(upstream):
     return git("reset", "-q", upstream, "--", ".env")  # index only; the file stays as it is
 
 
+def boot_id(url):
+    try:
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with opener.open(url, timeout=3) as r:
+            return json.loads(r.read()).get("boot_id")
+    except Exception:
+        return None
+
+
+def came_back(url, old_boot, seconds=90):
+    """The boot id of the restarted server, once it answered twice in a row."""
+    end, last = time.time() + seconds, None
+    while time.time() < end:
+        now = boot_id(url)
+        if now and now != old_boot and now == last:
+            return now
+        last = now
+        time.sleep(1.5)
+    return None
+
+
+def restart(changed):
+    service = os.environ.get("DOCKLINER_SERVICE", "")
+    # On Windows uvicorn's reloader stops its worker with CTRL_C_EVENT, which
+    # never arrives when the server has no console (background, nssm service),
+    # leaving the reloader hung. So Windows always gets a full restart.
+    if os.name == "nt" or changed & FULL_RESTART_FILES:
+        if not (service and restart_service(service)):
+            return "process"
+        return "service"
+    # main.py runs uvicorn with reload=True watching app/, so touching a
+    # module restarts the worker cleanly without killing the process tree.
+    time.sleep(0.3)
+    os.utime(ROOT / "app" / "main.py", None)
+    return "reload"
+
+
+def go_back(state, old_head, put_env_back, changed, old_boot):
+    """The new version doesn't answer: put the previous one back. The database is only
+    replaced when the previous version doesn't start with the current one."""
+    url = state["ping"]
+    state["state"] = "error"
+    state["error"] = f"the new version did not start; going back to {old_head[:7]}"
+    log(state, "ERROR: " + state["error"])
+    for attempt in range(5):  # a crowded server can fail one git command; this one matters
+        r = reset_keep_env(old_head)
+        if r.returncode == 0:
+            break
+        log(state, f"git failed with code {r.returncode}: {(r.stderr or r.stdout).strip()[:300]}; trying again")
+        time.sleep(2)
+    put_env_back()
+    if r.returncode != 0:
+        fail(state, f"the previous version could not be put back; run: git reset --hard {old_head[:7]} (keep a copy of .env)")
+    if state.get("requirements_changed"):
+        base = [sys.executable, "-m", "pip", "install", "--disable-pip-version-check", "-q", "-r", "requirements.txt"]
+        if subprocess.run(base, cwd=str(ROOT), capture_output=True).returncode != 0:
+            subprocess.run(base + ["--break-system-packages"], cwd=str(ROOT), capture_output=True)
+
+    def start_again():
+        if restart(changed) == "process":
+            restart_process(-1)  # whatever is left of the failed one, by its command line
+        return came_back(url, old_boot)
+
+    if not start_again():
+        backup = Path(state.get("backup") or "")
+        try:
+            db = Path((backup / "db_path").read_text(encoding="utf-8").strip())
+            log(state, "the previous version doesn't start with the current database; restoring the backup")
+            shutil.copy2(db, backup / "dockliner.db.failed")
+            for ext in ("-journal", "-wal", "-shm"):
+                Path(str(db) + ext).unlink(missing_ok=True)
+            shutil.copy2(backup / "dockliner.db", db)
+        except OSError as e:
+            fail(state, f"DockLiner is not answering and its database could not be restored: {e}")
+        if not start_again():
+            fail(state, f"DockLiner is on {old_head[:7]} again but is not answering; backup: {backup}")
+    state["error"] = f"The new version did not start, so DockLiner went back to {old_head[:7]}. Nothing was lost."
+    log(state, state["error"])
+    sys.exit(1)
+
+
 def main():
     state = load_state()
     env_path = ROOT / ".env"
     env_backup = env_path.read_bytes() if env_path.exists() else None
     old_head = git("rev-parse", "HEAD").stdout.strip()
+    old_boot = state.get("from_boot_id") if state.get("ping") and boot_id(state["ping"]) == state.get("from_boot_id") else None
 
     def put_env_back():
         # Only if it differs, and atomically: .env must never be seen empty or half-written.
@@ -187,18 +272,12 @@ def main():
     state["to_commit"] = new_head[:7]
     log(state, f"now at {new_head[:7]}; restarting server")
 
-    service = os.environ.get("DOCKLINER_SERVICE", "")
-    # On Windows uvicorn's reloader stops its worker with CTRL_C_EVENT, which
-    # never arrives when the server has no console (background, nssm service),
-    # leaving the reloader hung. So Windows always gets a full restart.
-    if os.name == "nt" or changed & FULL_RESTART_FILES:
-        if not (service and restart_service(service)):
-            restart_process()
-    else:
-        # main.py runs uvicorn with reload=True watching app/, so touching a
-        # module restarts the worker cleanly without killing the process tree.
-        time.sleep(0.3)
-        os.utime(ROOT / "app" / "main.py", None)
+    if restart(changed) == "process":
+        restart_process()
+    if not old_boot:  # the server can't be reached from here, so its silence proves nothing
+        return
+    if not came_back(state["ping"], old_boot):
+        go_back(state, old_head, put_env_back, changed, old_boot)
 
 
 if __name__ == "__main__":

@@ -28,6 +28,7 @@ from app.schemas.monitoring import (
     MetricOut, AuditLogOut, WebhookCreate, WebhookOut, NotificationOut,
 )
 from app.services.dockliner_service import DockLinerService
+from app.services import backup_service as backups
 from app.services.deploy_service import DeployService, claim_project, release_project, run_claimed
 from app.services.github_download_service import GitHubDownloadService
 from app.services.log_service import LogService
@@ -48,6 +49,44 @@ def _claim_or_409(pid: int, what: str) -> None:
     busy = claim_project(pid, what)
     if busy:
         raise HTTPException(status_code=409, detail=f"{busy} is already running for this project; wait for it to finish.")
+
+
+def _keep_copy(p, target: Path, action: str) -> None:
+    """Keep a copy of a project file before it changes (see File history)."""
+    try:
+        backups.keep_file(p, target, action)
+    except (backups.BackupError, OSError) as e:
+        raise HTTPException(status_code=507, detail=f"Not changed: {e}")
+
+
+def _set_aside(folder: Path) -> None:
+    """A new project takes this folder's place: an old one with content is renamed, not deleted.
+    It shows up on the Cleanup page."""
+    if folder.is_dir() and any(folder.iterdir()):
+        folder.rename(folder.with_name(f"{folder.name}.old-{datetime.now().strftime('%Y%m%d-%H%M%S')}"))
+    elif folder.exists():
+        DeployService._remove_tree(folder)
+
+
+def _pin_compose_name(p) -> None:
+    """Compose names volumes after the folder. When a project is renamed, keep the old name,
+    or the app would start with new, empty volumes."""
+    folder = Path(str(p.deploy_path))
+    if str(p.command_mode or "compose") != "compose" or not folder.is_dir():
+        return
+    env = folder / ".env"
+    text = env.read_text(encoding="utf-8", errors="replace") if env.is_file() else str(p.env_content or "")
+    if re.search(r"^\s*COMPOSE_PROJECT_NAME\s*=", text, re.M):
+        return
+    try:
+        if re.search(r"^name\s*:", (folder / str(p.compose_file or "compose.yml")).read_text(encoding="utf-8", errors="replace"), re.M):
+            return
+    except OSError:
+        return
+    name = re.sub(r"[^a-z0-9_-]", "", folder.resolve().name.lower()).lstrip("_-")  # the same rule Compose uses
+    if name:
+        p.env_content = text + ("" if not text or text.endswith("\n") else "\n") + f"COMPOSE_PROJECT_NAME={name}\n"
+        env.write_text(p.env_content, encoding="utf-8")
 
 
 def _sanitize_project_name(name: str) -> str:
@@ -253,6 +292,7 @@ def pull_project(pid: int, request: Request, db: Session = Depends(get_db), user
     lines: List[str] = []
     _claim_or_409(pid, "A pull")
     try:
+        backups.keep_source(p, lines.append)
         result = DeployService.pull_latest(p, tok.token if tok else None, lines.append)
     except Exception as e:
         return {"status": "error", "detail": str(e), "log": lines}
@@ -432,8 +472,7 @@ def create_project(data: ProjectCreate, db: Session = Depends(get_db), user: str
     # Copy source files into deploy path.
     src = Path(p.source_path) if p.source_path else None
     ppath = Path(deploy_path)
-    if ppath.exists():
-        shutil.rmtree(ppath, ignore_errors=True)
+    _set_aside(ppath)
     if src and src.exists():
         shutil.copytree(src, ppath)
         # If source was a download, normalize the nested folder structure.
@@ -501,8 +540,7 @@ def quick_create_project(data: QuickCreatePayload, db: Session = Depends(get_db)
 
     # Copy all files from download to project without editing.
     ppath = Path(deploy_path)
-    if ppath.exists():
-        shutil.rmtree(ppath, ignore_errors=True)
+    _set_aside(ppath)
     shutil.copytree(src, ppath)
 
     AuditService.log(db, "project_quick_create", target=p.name, user=user)
@@ -614,8 +652,7 @@ def direct_create_project(data: DirectCreatePayload, db: Session = Depends(get_d
 
     # Copy source as-is; never edit files automatically.
     ppath = Path(deploy_path)
-    if ppath.exists():
-        shutil.rmtree(ppath, ignore_errors=True)
+    _set_aside(ppath)
     shutil.copytree(src_path, ppath)
 
     AuditService.log(db, "project_direct_create", target=p.name, user=user)
@@ -645,27 +682,146 @@ def update_project(pid: int, data: ProjectUpdate, db: Session = Depends(get_db),
         old_path = Path(str(p.deploy_path)) if p.deploy_path else None
         new_deploy_path = str(Path(settings.PROJECTS_DIR) / new_name)
         new_path = Path(new_deploy_path)
-        if old_path and old_path.exists() and not new_path.exists():
-            old_path.rename(new_path)
-        p.name = new_name
-        p.deploy_path = new_deploy_path
+        if new_path.exists() and new_path != old_path:
+            raise HTTPException(status_code=409, detail=f"A folder named {new_name} already exists")
+        _claim_or_409(pid, "A rename")
+        try:
+            if old_path and old_path.exists():
+                _pin_compose_name(p)
+                old_path.rename(new_path)
+            p.name = new_name
+            p.deploy_path = new_deploy_path
+            db.commit()
+        finally:
+            release_project(pid)
     db.commit()
     db.refresh(p)
     AuditService.log(db, "project_update" if not new_name else "project_rename", target=p.name, user=user)
     return p
 
 @router.delete("/projects/{pid}")
-def delete_project(pid: int, db: Session = Depends(get_db), user: str = Depends(require_auth)):
+def delete_project(pid: int, backup: bool = True, db: Session = Depends(get_db), user: str = Depends(require_auth)):
     p = db.query(Project).filter(Project.id == pid).first()
     if not p:
         raise HTTPException(status_code=404, detail="Not found")
     from app.services.deploy_service import DeployService
-    if p.deploy_path:
-        DeployService._remove_tree(Path(p.deploy_path))
-    db.query(Deployment).filter(Deployment.project_id == pid).delete()
-    db.delete(p)
-    db.commit()
-    AuditService.log(db, "project_delete", target=p.name, user=user)
+    _claim_or_409(pid, "A delete")
+    name = p.name
+    try:
+        if backup:
+            try:
+                backups.create(p, lambda _line: None, "deleted", "before the project was deleted")
+            except (backups.BackupError, OSError) as e:
+                raise HTTPException(status_code=409, detail=f"Not deleted, because the backup failed: {e}")
+        if p.deploy_path:
+            DeployService._remove_tree(Path(p.deploy_path))
+        backups.retire(p)
+        db.query(Deployment).filter(Deployment.project_id == pid).delete()
+        db.delete(p)
+        db.commit()
+    finally:
+        release_project(pid)
+    AuditService.log(db, "project_delete", target=name, user=user)
+    return {"ok": True}
+
+
+# ---------- Backups ----------
+
+def _project_or_404(db, pid: int, change: bool = False) -> Project:
+    p = db.query(Project).filter(Project.id == pid).first()
+    if not p:
+        raise HTTPException(status_code=404, detail="Not found")
+    if change and p.locked:
+        raise HTTPException(status_code=423, detail="Project is locked")
+    return p
+
+
+def _backup_operation(p, what: str, *args) -> dict:
+    op_key = str(uuid.uuid4())[:8]
+    _claim_or_409(p.id, f"A {what}")
+    try:
+        copy = DeployService._own_copy(p)
+        threading.Thread(target=run_claimed, args=(p.id, backups.operation, copy, op_key, what, *args), daemon=True).start()
+    except Exception:
+        release_project(p.id)
+        raise
+    return {"op_key": op_key, "op_type": what}
+
+
+@router.get("/projects/{pid}/backups")
+def list_project_backups(pid: int, db: Session = Depends(get_db), user: str = Depends(require_auth)):
+    _project_or_404(db, pid)
+    return {"auto": backups.auto_enabled(pid), "keep": backups.keep_count(), "backups": backups.list_backups(pid),
+            "files": backups.file_history(pid)}
+
+@router.post("/projects/{pid}/backups")
+def create_project_backup(pid: int, db: Session = Depends(get_db), user: str = Depends(require_auth)):
+    p = _project_or_404(db, pid, change=True)
+    out = _backup_operation(p, "backup", f"by {user}")
+    AuditService.log(db, "project_backup", target=p.name, user=user)
+    return out
+
+@router.put("/projects/{pid}/backups/auto")
+def set_auto_backup(pid: int, on: bool, db: Session = Depends(get_db), user: str = Depends(require_auth)):
+    p = _project_or_404(db, pid, change=True)
+    backups.set_auto(pid, on)
+    AuditService.log(db, "project_backup_auto", target=f"{p.name}: {'on' if on else 'off'}", user=user)
+    return {"auto": on}
+
+@router.post("/projects/{pid}/backups/{backup_id}/restore")
+def restore_project_backup(pid: int, backup_id: str, db: Session = Depends(get_db), user: str = Depends(require_auth)):
+    p = _project_or_404(db, pid, change=True)
+    try:
+        backups.get_meta(backups.home(pid), backup_id)
+    except backups.BackupError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    out = _backup_operation(p, "restore", backup_id)
+    AuditService.log(db, "project_restore", target=f"{p.name}: {backup_id}", user=user)
+    return out
+
+@router.delete("/projects/{pid}/backups/{backup_id}")
+def delete_project_backup(pid: int, backup_id: str, db: Session = Depends(get_db), user: str = Depends(require_auth)):
+    p = _project_or_404(db, pid, change=True)
+    _claim_or_409(pid, "A backup delete")
+    try:
+        backups.delete_backup(pid, backup_id)
+    except backups.BackupError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    finally:
+        release_project(pid)
+    AuditService.log(db, "project_backup_delete", target=f"{p.name}: {backup_id}", user=user)
+    return {"ok": True}
+
+@router.post("/projects/{pid}/file-history/{file_id}/restore")
+def restore_project_file(pid: int, file_id: str, db: Session = Depends(get_db), user: str = Depends(require_auth)):
+    p = _project_or_404(db, pid, change=True)
+    try:
+        path = backups.restore_file(db, p, file_id)
+    except (backups.BackupError, OSError) as e:
+        raise HTTPException(status_code=409, detail=str(e))
+    AuditService.log(db, "project_file_restore", target=f"{p.name}/{path}", user=user)
+    return {"path": path}
+
+@router.get("/deleted-projects")
+def list_deleted_projects(user: str = Depends(require_auth)):
+    return {"projects": backups.list_deleted()}
+
+@router.post("/deleted-projects/{key}/restore")
+def restore_deleted_project(key: str, db: Session = Depends(get_db), user: str = Depends(require_auth)):
+    try:
+        p, backup_id = backups.revive(db, key)
+    except backups.BackupError as e:
+        raise HTTPException(status_code=409, detail=str(e))
+    AuditService.log(db, "project_undelete", target=p.name, user=user)
+    return {"project_id": p.id, **_backup_operation(p, "restore", backup_id)}
+
+@router.delete("/deleted-projects/{key}")
+def purge_deleted_project(key: str, db: Session = Depends(get_db), user: str = Depends(require_auth)):
+    try:
+        backups.purge_deleted(key)
+    except backups.BackupError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    AuditService.log(db, "deleted_project_purge", target=key, user=user)
     return {"ok": True}
 
 @router.post("/projects/{pid}/build")
@@ -752,7 +908,11 @@ def start_project(pid: int, request: Request, db: Session = Depends(get_db), use
         raise HTTPException(status_code=404, detail='Not found')
     if p.locked:
         raise HTTPException(status_code=423, detail="Project is locked")
-    rc, out = DockLinerService.compose_up(str(p.deploy_path), p.compose_file)
+    _claim_or_409(pid, "A start")
+    try:
+        rc, out = DockLinerService.compose_up(str(p.deploy_path), p.compose_file)
+    finally:
+        release_project(pid)
     statuses = ProjectStatusService.sync_status(db, p, commit=True)
     AuditService.log(db, "start", target=p.name, user=user, ip=request.client.host if request.client else "")
     return {"status": statuses["container_status"], "build_status": statuses["build_status"], "output": out}
@@ -765,7 +925,8 @@ def start_stream(pid: int, db: Session = Depends(get_db), user: str = Depends(re
     if p.locked:
         raise HTTPException(status_code=423, detail="Project is locked")
     op_key = str(uuid.uuid4())[:8]
-    thread = threading.Thread(target=DockLinerService.compose_up_stream, args=(p, op_key, p.compose_file), daemon=True)
+    _claim_or_409(pid, "A start")
+    thread = threading.Thread(target=run_claimed, args=(pid, DockLinerService.compose_up_stream, DeployService._own_copy(p), op_key, p.compose_file), daemon=True)
     thread.start()
     AuditService.log(db, "start_stream", target=p.name, user=user)
     return {"op_key": op_key, "op_type": "start"}
@@ -777,7 +938,11 @@ def stop_project(pid: int, request: Request, db: Session = Depends(get_db), user
         raise HTTPException(status_code=404, detail="Not found")
     if p.locked:
         raise HTTPException(status_code=423, detail="Project is locked")
-    rc, out = DockLinerService.compose_down(str(p.deploy_path), p.compose_file)
+    _claim_or_409(pid, "A stop")
+    try:
+        rc, out = DockLinerService.compose_down(str(p.deploy_path), p.compose_file)
+    finally:
+        release_project(pid)
     statuses = ProjectStatusService.sync_status(db, p, commit=True)
     AuditService.log(db, "stop", target=p.name, user=user, ip=request.client.host if request.client else "")
     return {"status": statuses["container_status"], "build_status": statuses["build_status"], "output": out}
@@ -789,8 +954,12 @@ def restart_project(pid: int, request: Request, db: Session = Depends(get_db), u
         raise HTTPException(status_code=404, detail='Not found')
     if p.locked:
         raise HTTPException(status_code=423, detail="Project is locked")
-    DockLinerService.compose_down(str(p.deploy_path), p.compose_file)
-    rc, out = DockLinerService.compose_up(str(p.deploy_path), p.compose_file)
+    _claim_or_409(pid, "A restart")
+    try:
+        DockLinerService.compose_down(str(p.deploy_path), p.compose_file)
+        rc, out = DockLinerService.compose_up(str(p.deploy_path), p.compose_file)
+    finally:
+        release_project(pid)
     statuses = ProjectStatusService.sync_status(db, p, commit=True)
     AuditService.log(db, "restart", target=p.name, user=user, ip=request.client.host if request.client else "")
     return {"status": statuses["container_status"], "build_status": statuses["build_status"], "output": out}
@@ -803,7 +972,9 @@ def restart_stream(pid: int, db: Session = Depends(get_db), user: str = Depends(
     if p.locked:
         raise HTTPException(status_code=423, detail="Project is locked")
     op_key = str(uuid.uuid4())[:8]
-    thread = threading.Thread(target=DockLinerService.compose_up_stream, args=(p, op_key, p.compose_file), kwargs={"down_first": True}, daemon=True)
+    _claim_or_409(pid, "A restart")
+    copy, compose_file = DeployService._own_copy(p), p.compose_file
+    thread = threading.Thread(target=run_claimed, args=(pid, lambda: DockLinerService.compose_up_stream(copy, op_key, compose_file, down_first=True)), daemon=True)
     thread.start()
     AuditService.log(db, "restart_stream", target=p.name, user=user)
     return {"op_key": op_key, "op_type": "restart"}
@@ -995,6 +1166,8 @@ def update_project_file(pid: int, path: str, data: ProjectFileUpdate, db: Sessio
         target.relative_to(root)
     except ValueError:
         raise HTTPException(status_code=400, detail="Invalid path")
+    if target.is_file() and target.read_bytes() != data.content.encode("utf-8"):
+        _keep_copy(p, target, "edit")
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(data.content, encoding="utf-8")
     # Mirror to DB fields for main config files
@@ -1061,6 +1234,9 @@ def delete_project_file(pid: int, path: str, db: Session = Depends(get_db), user
         raise HTTPException(status_code=400, detail="Invalid path")
     if not target.exists():
         raise HTTPException(status_code=404, detail="Not found")
+    if target == root:
+        raise HTTPException(status_code=400, detail="Invalid path")
+    _keep_copy(p, target, "delete")
     if target.is_dir():
         import shutil
         shutil.rmtree(target)

@@ -1,0 +1,27 @@
+name: Backups and rollback
+on:
+  push:
+    paths: ["app/**", "scripts/**", "tests/**", "main.py", ".github/workflows/backups.yml"]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  docker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12"}
+      - run: pip install -r requirements.txt
+      - run: sudo -E env "PATH=$PATH" python tests/real_docker.py
+  upgrade:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0}
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12"}
+      - run: sudo -E env "PATH=$PATH" pip install -r requirements.txt
+      - run: sudo -E env "PATH=$PATH" bash tests/upgrade_service.sh

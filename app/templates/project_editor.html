@@ -738,7 +738,7 @@ document.addEventListener('click', e => { if (!e.target.closest('.context-menu')
 async function deletePath(type){
   if (!contextPath) return;
   const path = contextPath;
-  showConfirmModal('Delete ' + (type==='directory'?'folder':'file') + '?', 'This will permanently delete ' + path, 'Delete', 'btn-danger', async () => {
+  showConfirmModal('Delete ' + (type==='directory'?'folder':'file') + '?', path + ' will be deleted. A copy is kept under Backups on the project page.', 'Delete', 'btn-danger', async () => {
     try {
       const r = await fetch('/api/projects/' + projectId + '/files/' + encodePath(path), {method: 'DELETE'});
       const d = await r.json();
