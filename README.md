@@ -207,7 +207,7 @@ Once upgraded, later updates can also be installed from **Settings → Check & u
 
 ## Remote access (MCP)
 
-An AI client such as Claude Code can manage the server through `https://<your-dockliner>/mcp`, without SSH: read status and logs, control every container on the server, edit project files, deploy any branch, tag or commit (or a pasted compose file), and upgrade DockLiner.
+An AI client such as Claude Code can manage the server through `https://<your-dockliner>/mcp`, without SSH: read status and logs, control every container on the server, edit project files, add any repository your saved GitHub token can read, deploy any branch, tag or commit (or a pasted compose file), test the running app over HTTP, and upgrade DockLiner. GitHub tokens stay inside DockLiner; the MCP tools never return them.
 
 1. Serve DockLiner over HTTPS. The proxy must run on the same machine and send `Host`, `X-Forwarded-Proto` and `X-Forwarded-For`:
 

@@ -12,13 +12,17 @@ import shutil
 import subprocess
 import threading
 import time
+import urllib.error
+import urllib.parse
+import urllib.request
 import uuid
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Literal, Optional, Tuple, Union
 
+import yaml
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.core.config import settings
+from app.core.config import is_port_free, settings
 from app.core.db import PENDING_MIGRATION_OPS, SessionLocal
 from app.models.project import AccessToken, OperationLog, Project
 from app.services.deploy_service import DeployService, claim_project, release_project, run_claimed
@@ -97,10 +101,23 @@ class DeployArgs(ProjectArg):
 
 class CreateArgs(Args):
     repo_url: str = Field(max_length=300, description="https://github.com/owner/repo")
-    ref: str = Field("main", max_length=200, description="Branch, tag or full commit SHA")
+    ref: Optional[str] = Field(None, max_length=200, description="Branch, tag or full commit SHA. Defaults to the repository's default branch")
     name: Optional[str] = Field(None, max_length=100, description="Defaults to the repository name")
     compose_file: Optional[str] = Field(None, max_length=200, description="Detected when omitted")
+    env: str = Field("", max_length=MAX_FILE, description=".env content the app needs")
+    host_port: Optional[int] = Field(None, ge=1, le=65535, description="Only for a repository with a Dockerfile and no compose file. A free port is chosen when omitted")
+    container_port: Optional[int] = Field(None, ge=1, le=65535, description="Same case: the port the app listens on. Defaults to the Dockerfile's EXPOSE")
     deploy: bool = Field(True, description="Build and start it right away")
+
+
+class ReposArgs(Args):
+    search: str = Field("", max_length=100, description="Part of owner/name")
+
+
+class CheckArgs(ProjectArg):
+    path: str = Field("/", max_length=500, pattern=r"^/[!-~]*$")
+    port: Optional[int] = Field(None, ge=1, le=65535, description="Published port; every published port is tried when omitted")
+    wait_seconds: int = Field(10, ge=0, le=20, description="Keep trying this long while the app starts")
 
 
 class ComposeArgs(Args):
@@ -167,6 +184,28 @@ def _token(db, p: Optional[Project] = None) -> Tuple[Optional[int], Optional[str
         tok = db.query(AccessToken).filter(AccessToken.id == p.token_id).first()
     tok = tok or db.query(AccessToken).first()
     return (tok.id, str(tok.token)) if tok else (None, None)
+
+
+def _github(path: str, token: Optional[str]) -> Any:
+    """GET api.github.com with a token saved in DockLiner. The token is never returned."""
+    req = urllib.request.Request("https://api.github.com" + path, headers={
+        "Accept": "application/vnd.github+json", "User-Agent": "DockLiner", **({"Authorization": f"Bearer {token}"} if token else {})})
+    with urllib.request.urlopen(req, timeout=20) as r:
+        return json.loads(r.read())
+
+
+def _repo_access(db, owner: str, repo: str) -> Tuple[Optional[int], Optional[str], Optional[str]]:
+    """(token id, token, default branch) using the first saved token that can read the repo."""
+    for tok in [*db.query(AccessToken).order_by(AccessToken.id).all(), None]:
+        secret = str(tok.token) if tok else None
+        try:
+            return (tok.id if tok else None), secret, _github(f"/repos/{owner}/{repo}", secret).get("default_branch")
+        except urllib.error.HTTPError as e:
+            if e.code == 403 and tok is None:  # anonymous rate limit: let git decide
+                return None, None, None
+        except (OSError, ValueError):
+            raise ToolError("GitHub can't be reached from the server")
+    raise ToolError("Repository not found, or none of the GitHub tokens saved in DockLiner can read it")
 
 
 def _repo_url(url: Optional[str]) -> str:
@@ -470,12 +509,33 @@ def _lifecycle(what: str, fn_name: str, **kwargs) -> Callable:
     return tool
 
 
-def _first_deploy(p: Project, op_key: str, token: Optional[str], compose_file: Optional[str], start: bool) -> None:
+def _dockerfile_compose(folder: Path, host_port: Optional[int], container_port: Optional[int]) -> Tuple[str, str]:
+    """Compose text for a repository that only has a Dockerfile, so its port is published."""
+    if not container_port:
+        exposed = re.findall(r"^\s*EXPOSE\s+(\d+)(?!\S*/udp)", (folder / "Dockerfile").read_text(encoding="utf-8", errors="replace"), re.M | re.I)
+        container_port = int(exposed[-1]) if exposed else None
+    service: Dict[str, Any] = {"build": ".", "restart": "unless-stopped", "env_file": [".env"]}
+    note = "no EXPOSE in the Dockerfile and no container_port given, so no port is published"
+    if container_port:
+        if host_port and not is_port_free("0.0.0.0", host_port):
+            raise ToolError(f"Port {host_port} is already in use")
+        choices = [host_port] if host_port else [c for c in (container_port, *range(8100, 9000)) if c >= 1024]
+        host_port = next((c for c in choices if is_port_free("0.0.0.0", c)), None)
+        if not host_port:
+            raise ToolError("No free port found; pass host_port")
+        service["ports"] = [f"{host_port}:{container_port}"]
+        note = f"publishing port {host_port} -> {container_port}"
+    return yaml.safe_dump({"services": {"app": service}}, sort_keys=False), note
+
+
+def _first_deploy(p: Project, op_key: str, token: Optional[str], compose_file: Optional[str], start: bool,
+                  host_port: Optional[int] = None, container_port: Optional[int] = None) -> None:
     log_line, log_status = DeployService._make_logger(p.id, "deploy", op_key)
     try:
         log_status("running", "[CREATE] fetching source...")
         DeployService.pull_latest(p, token, log_line)
         scan = scan_local_dir(str(p.deploy_path))
+        generated = ""
         found = compose_file or (scan.get("compose_file") if scan.get("compose_exists") else None)
         if found:
             if not (Path(str(p.deploy_path)) / found).is_file():
@@ -483,31 +543,67 @@ def _first_deploy(p: Project, op_key: str, token: Optional[str], compose_file: O
                 return
             mode, method = "compose", "compose"
         elif scan.get("dockerfile_exists"):
-            mode, method = "dockerfile", "build"
+            mode, method, found = "compose", "compose", "docker-compose.yml"
+            folder = Path(str(p.deploy_path))
+            generated, note = _dockerfile_compose(folder, host_port, container_port)
+            (folder / found).write_text(generated, encoding="utf-8")
+            (folder / ".env").touch()  # env_file must exist; write_file can fill it later
+            log_line(f"[CREATE] no compose file; wrote one: {note}")
         else:
             log_status("error", "[CREATE] no compose file or Dockerfile found in the repository")
             return
         s = SessionLocal()
         try:
             s.query(Project).filter(Project.id == p.id).update(
-                {"command_mode": mode, "deploy_method": method, "compose_file": found or p.compose_file})
+                {"command_mode": mode, "deploy_method": method, "compose_file": found,
+                 **({"compose_content": generated} if generated else {})})
             s.commit()
         finally:
             s.close()
-        log_line(f"[CREATE] mode: {mode} {found or ''}")
+        log_line(f"[CREATE] mode: {mode} {found}")
         if start:
             DeployService.update_stream(p, op_key, token, True)
         else:
             log_status("success", "[CREATE] ready; not deployed")
+    except ToolError as e:
+        log_status("error", f"[CREATE] {e}")
     except Exception as e:
         log_status("error", f"[CREATE] failed: {type(e).__name__}: {e}")
+
+
+def list_github_repos(db, a: ReposArgs) -> Any:
+    tokens = db.query(AccessToken).order_by(AccessToken.id).all()
+    if not tokens:
+        raise ToolError("No GitHub token is saved in DockLiner (Settings, Access Tokens)")
+    repos: Dict[str, Any] = {}
+    failed, truncated = [], False
+    for tok in tokens:
+        try:
+            for page in range(1, 6):
+                batch = _github(f"/user/repos?per_page=100&sort=pushed&page={page}", str(tok.token))
+                for r in batch:
+                    repos.setdefault(r["full_name"], {
+                        "repo": r["full_name"], "url": r["html_url"], "private": r["private"], "default_branch": r["default_branch"],
+                        "language": r.get("language"), "pushed_at": r.get("pushed_at"), "description": (r.get("description") or "")[:200]})
+                if len(batch) < 100:
+                    break
+            else:
+                truncated = True
+        except urllib.error.HTTPError as e:
+            failed.append(f"{tok.name}: {'rejected by GitHub' if e.code == 401 else f'HTTP {e.code}'}")
+        except (OSError, ValueError):
+            raise ToolError("GitHub can't be reached from the server")
+    if failed and len(failed) == len(tokens):
+        raise ToolError("Saved GitHub token failed: " + "; ".join(failed))
+    found = [r for r in repos.values() if a.search.lower() in r["repo"].lower()]
+    return {"repos": found, "truncated": truncated, "failed_tokens": failed}
 
 
 def create_project(db, a: CreateArgs) -> Any:
     owner, repo = DeployService._parse_github_url(a.repo_url)
     if not owner or not _REPO_PART.match(owner) or not _REPO_PART.match(repo or ""):
         raise ToolError("repo_url must look like https://github.com/owner/repo")
-    ref = _check_ref(a.ref)
+    ref = _check_ref(a.ref) if a.ref else None
     name = re.sub(r"[^A-Za-z0-9_-]+", "_", a.name or repo).strip("_-")[:100]
     if not name:
         raise ToolError("Invalid name")
@@ -516,13 +612,14 @@ def create_project(db, a: CreateArgs) -> Any:
         raise ToolError(f"A project or folder named {name} already exists")
     if a.compose_file and (Path(a.compose_file).is_absolute() or ".." in Path(a.compose_file).parts or a.compose_file.startswith("-")):
         raise ToolError("Invalid compose_file")
-    token_id, token = _token(db)
-    p = Project(name=name, github_repo_url=f"https://github.com/{owner}/{repo}.git", branch=ref, deploy_path=str(folder),
+    token_id, token, default = _repo_access(db, owner, repo)
+    ref = ref or _check_ref(default or "main")
+    p = Project(name=name, env_content=a.env, github_repo_url=f"https://github.com/{owner}/{repo}.git", branch=ref, deploy_path=str(folder),
                 compose_file=a.compose_file or "docker-compose.yml", source_type="github", token_id=token_id)
     db.add(p)
     db.commit()
     db.refresh(p)
-    return {"name": name, "ref": ref, **_start(p, "A deploy", _first_deploy, token, a.compose_file, a.deploy)}
+    return {"name": name, "ref": ref, **_start(p, "A deploy", _first_deploy, token, a.compose_file, a.deploy, a.host_port, a.container_port)}
 
 
 def create_compose_project(db, a: ComposeArgs) -> Any:
@@ -603,6 +700,50 @@ def remove_image(db, a: ImageArgs) -> Any:
     return {"output": _docker("rmi", a.image, timeout=120).stdout[-5000:]}
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None  # report the redirect: following it could reach other hosts
+
+
+def check_app(db, a: CheckArgs) -> Any:
+    p = _find(db, a.project)
+    folder = str(Path(str(p.deploy_path)).resolve())
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect)
+    deadline = time.monotonic() + a.wait_seconds
+    while True:
+        rows = _rows(_docker("ps", "-a", "--filter", f"label=com.docker.compose.project.working_dir={folder}", "--format", "{{json .}}").stdout,
+                     ("Names", "State", "Status", "Ports"))
+        targets = sorted({(int(m[1]), "127.0.0.1" if m[0] in ("0.0.0.0", "[::]", "::", "") else m[0])
+                          for r in rows for m in re.findall(r"([\d.]+|\[?::\]?|):(\d+)->\d+/tcp", r["ports"] or "")})
+        if a.port:
+            targets = [t for t in targets if t[0] == a.port]
+        results = []
+        for port, host in targets[:5]:
+            out: Dict[str, Any] = {"port": port}
+            try:
+                try:
+                    r = opener.open(f"http://{host}:{port}{a.path}", timeout=5)
+                except urllib.error.HTTPError as e:
+                    r = e
+                with r:
+                    out.update(http_status=r.status, content_type=r.headers.get("Content-Type"), location=r.headers.get("Location"),
+                               body=r.read(3000).decode("utf-8", "replace"))
+            except Exception as e:  # refused, reset, timeout, or not HTTP
+                out["error"] = f"{type(e).__name__}: {e}"[:300]
+            results.append(out)
+        running = bool(rows) and all(r["state"] == "running" for r in rows)
+        ok = running and any((r.get("http_status") or 599) < 400 for r in results)
+        if ok or time.monotonic() >= deadline:
+            break
+        time.sleep(2)
+    note = None
+    if not rows:
+        note = "No containers found for this project"
+    elif not targets:
+        note = "No matching published port, so the app can't be reached over HTTP"
+    return {"ok": ok, "containers": rows, "checks": results, "note": note}
+
+
 # ---------- system ----------
 
 def check_update(db, a: Args) -> Any:
@@ -640,7 +781,9 @@ TOOLS: Dict[str, Tuple[str, Any, Callable, str, bool, bool]] = {
     "start": ("deploy", ProjectArg, _lifecycle("A start", "compose_up_stream"), "Start a compose project.", False, False),
     "stop": ("deploy", ProjectArg, _lifecycle("A stop", "compose_down_stream"), "Stop a compose project (volumes are kept).", False, True),
     "restart": ("deploy", ProjectArg, _lifecycle("A restart", "compose_up_stream", down_first=True), "Stop and start a compose project.", False, True),
-    "create_project": ("deploy", CreateArgs, create_project, "Add a GitHub repository as a project and deploy it.", False, False),
+    "list_github_repos": ("deploy", ReposArgs, list_github_repos, "Repositories, private ones included, that the GitHub tokens saved in DockLiner can read.", True, False),
+    "create_project": ("deploy", CreateArgs, create_project, "Add a GitHub repository as a project and deploy it. DockLiner uses its own saved GitHub token. A repository with only a Dockerfile gets a compose file that publishes its port. Afterwards call get_operation, then check_app.", False, False),
+    "check_app": ("deploy", CheckArgs, check_app, "Test a deployed project: container state and a real HTTP request to its published ports. If not ok, read project_logs.", True, False),
     "create_compose_project": ("deploy", ComposeArgs, create_compose_project, "Add a project from compose file text (no repository) and deploy it.", False, False),
     "list_containers": ("read", Args, list_containers, "Every container on the server, not only DockLiner projects.", True, False),
     "list_images": ("read", Args, list_images, "Docker images on the server.", True, False),
