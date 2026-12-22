@@ -137,7 +137,7 @@ curl -fsSL https://raw.githubusercontent.com/QudsLab/DockLiner/main/setup.bat -o
 
 After setup the web UI is available at the `DOCKLINER_PORT` from `.env` (default **50021**). Default user: `root` / `qwer.1234`.
 
-Already installed? See [Upgrade](#upgrade). Need to remove it? See [Uninstall](#uninstall).
+If a first install fails, it is removed again and the path of a log file is printed. Running setup over an existing install upgrades it, with the backup described under [Upgrade](#upgrade). Need to remove it? See [Uninstall](#uninstall).
 
 ## Manual setup
 
@@ -184,7 +184,7 @@ DOCKLINER_DATABASE_URL=postgresql+psycopg2://dockliner:secret@localhost/dockline
 
 ## Upgrade
 
-Upgrade an existing install in place, without uninstalling. `.env`, the database, `projects/`, `downloads/` and `logs/` are kept. Each run saves `.env` and the SQLite database to `backups/upgrade_<time>/`, and rolls back if the new version does not start. MySQL and PostgreSQL databases are not backed up by the script; back them up yourself first.
+Upgrade an existing install in place, without uninstalling. `.env`, the database, `projects/`, `downloads/` and `logs/` are kept. Each run first saves the current files (your own edits included), `.env` and the SQLite database to `backups/upgrade_<time>/`, then installs the new version and tests it. If anything fails, the previous version is put back with the current data, and the script prints the path of a log file with the reason (`logs/upgrade_<time>.log`). The database from before the upgrade is only restored when the previous version doesn't start without it. MySQL and PostgreSQL databases are not backed up by the script; back them up yourself first.
 
 ### Linux / macOS / WSL
 
@@ -203,7 +203,7 @@ irm https://raw.githubusercontent.com/QudsLab/DockLiner/main/upgrade.ps1 -OutFil
 | `--check` | `-Check` | Show what would change, then exit |
 | `--dir PATH` | `-Dir PATH` | Use a custom install directory |
 
-Once upgraded, later updates can also be installed from **Settings → Check & update**. If the new version doesn't answer within 90 seconds, DockLiner goes back to the previous one.
+Once upgraded, later updates can also be installed from **Settings → Check & update**. If the new version doesn't answer within 90 seconds, DockLiner goes back to the previous one and shows the log file's path.
 
 
 ## Backups and rollback

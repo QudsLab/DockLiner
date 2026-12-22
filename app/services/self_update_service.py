@@ -214,17 +214,27 @@ class SelfUpdateService:
     @classmethod
     def _fail(cls, state: Dict[str, Any], msg: str) -> None:
         state["state"] = "error"
-        state["error"] = msg
         cls._log(state, f"ERROR: {msg}")
+        try:
+            from scripts import upgrade_tools
+            msg += "\nLog file: " + upgrade_tools.write_log(ROOT, state["log"])
+        except Exception:
+            pass
+        state["error"] = msg
+        cls._write_state(state)
 
     @classmethod
-    def _backup(cls, state: Dict[str, Any], commit: str, keep: int = 5) -> bool:
-        """Same layout as upgrade.sh: backups/upgrade_<time>/ with .env, SQLite db, commit id."""
+    def _backup(cls, state: Dict[str, Any], commit: str, upstream: str, keep: int = 5) -> bool:
+        """Same layout as upgrade.sh: backups/upgrade_<time>/ with the code, .env, SQLite db, commit id."""
         import shutil
         import sqlite3
         try:
             dest = ROOT / "backups" / f"upgrade_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
             dest.mkdir(parents=True, exist_ok=True)
+            os.chmod(dest, 0o700)
+            shutil.copy2(ROOT / "scripts" / "upgrade_tools.py", dest)
+            from scripts import upgrade_tools
+            upgrade_tools.save(ROOT, dest, upstream)
             (dest / "previous_commit").write_text(_out("rev-parse", "HEAD") or commit, encoding="utf-8")
             env_file = Path(os.environ.get("DOCKLINER_ENV_FILE") or (ROOT / ".env"))
             if not env_file.is_absolute():
@@ -314,7 +324,7 @@ class SelfUpdateService:
             state["to_commit"] = info.get("remote_commit")
             cls._log(state, f"updating {info.get('commit')} -> {info.get('remote_commit')} ({info['behind']} commit(s))")
 
-            if not cls._backup(state, info.get("commit") or ""):
+            if not cls._backup(state, info.get("commit") or "", upstream):
                 return
 
             if info.get("requirements_changed") and not cls._pip_install(state, upstream):

@@ -1,7 +1,7 @@
 name: Backups and rollback
 on:
   push:
-    paths: ["app/**", "scripts/**", "tests/**", "main.py", ".github/workflows/backups.yml"]
+    paths: ["app/**", "scripts/**", "tests/**", "main.py", "*.sh", "*.ps1", "requirements.txt", ".github/workflows/backups.yml"]
   workflow_dispatch:
 permissions:
   contents: read
@@ -25,3 +25,21 @@ jobs:
         with: {python-version: "3.12"}
       - run: sudo -E env "PATH=$PATH" pip install -r requirements.txt
       - run: sudo -E env "PATH=$PATH" bash tests/upgrade_service.sh
+  install:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0}
+      - run: sudo bash tests/install_upgrade.sh
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12"}
+      - run: choco uninstall nssm -y; Get-Command nssm -ErrorAction SilentlyContinue | ForEach-Object { Remove-Item $_.Source }
+        shell: powershell
+      - run: ./tests/install_upgrade.ps1
+        shell: powershell

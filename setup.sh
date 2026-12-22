@@ -81,6 +81,35 @@ try_install() {
   fi
 }
 
+# --- log file, and undo when the setup fails ----------------------------------
+LOG="/var/log/dockliner_setup_$(date +%Y%m%d_%H%M%S).log"
+if ! (umask 077; : > "$LOG") 2>/dev/null; then LOG="$(mktemp "${TMPDIR:-/tmp}/dockliner_setup.XXXXXX")"; fi
+TMP="$(mktemp -d)"
+NEW_DIR=0      # this run created the install folder
+NEW_SERVICE=0  # this run created the service
+on_exit() {
+  local code=$?
+  trap - EXIT; trap ':' INT TERM HUP
+  set +e; cd /
+  if [ "$code" -ne 0 ]; then
+    if [ "$NEW_SERVICE" -eq 1 ]; then
+      echo "--- service output ---"; journalctl -u "$SERVICE_NAME" -n 80 --no-pager; echo "----------------------"
+      systemctl disable --now "$SERVICE_NAME" 2>/dev/null
+      rm -f "/etc/systemd/system/$SERVICE_NAME.service"; systemctl daemon-reload
+    fi
+    [ "$NEW_DIR" -eq 1 ] && rm -rf "$INSTALL_DIR"
+    if [ "$NEW_DIR" -eq 1 ]; then info "The unfinished install was removed; the system is as it was (installed packages stay)."; fi
+    printf "\n%sSetup failed. Log file: %s%s\n" "$RED" "$LOG" "$RESET"
+  else rm -f "$LOG"; fi
+  rm -rf "$TMP"
+  exec >&- 2>&-; wait "$TEE"
+  exit "$code"
+}
+trap on_exit EXIT
+trap 'exit 130' INT; trap 'exit 143' TERM; trap 'exit 129' HUP
+exec > >(trap '' INT TERM HUP PIPE; exec tee -a "$LOG") 2>&1
+TEE=$!
+
 # ------------------------------------------------------------------------------
 header "DockLiner one-run setup"
 info "Install dir: $INSTALL_DIR"
@@ -94,13 +123,21 @@ ok "git is installed"
 ok "python3 is ready"
 
 # --- 2. Clone or update -------------------------------------------------------
-if [ -d "$INSTALL_DIR/.git" ]; then
-  header "Updating existing repo at $INSTALL_DIR"
+if [ -f "$INSTALL_DIR/main.py" ]; then
+  # An install is there already. upgrade.sh backs it up first and puts it back when
+  # anything fails; it is taken from the new version, so its fixes apply too.
+  header "Upgrading the install at $INSTALL_DIR"
+  run "Getting the latest version" git clone -q --depth 1 --branch "${DOCKLINER_BRANCH:-main}" "$REPO" "$TMP/new"
+  bash "$TMP/new/upgrade.sh" --dir "$INSTALL_DIR"
   cd "$INSTALL_DIR"
-  run "Pulling latest changes" git pull origin main
 else
   header "Cloning $REPO into $INSTALL_DIR"
-  run "Cloning repository" git clone "$REPO" "$INSTALL_DIR"
+  if [ -n "$(ls -A "$INSTALL_DIR" 2>/dev/null)" ]; then
+    fail "$INSTALL_DIR exists, isn't empty and isn't a DockLiner install. Nothing was changed."
+    exit 1
+  fi
+  [ -d "$INSTALL_DIR" ] || NEW_DIR=1
+  run "Cloning repository" git clone --branch "${DOCKLINER_BRANCH:-main}" "$REPO" "$INSTALL_DIR"
   cd "$INSTALL_DIR"
 fi
 
@@ -126,13 +163,21 @@ ok "python3-pip is ready"
 
 # --- 4. Install / upgrade Python dependencies ---------------------------------
 header "Installing Python dependencies"
-run "Installing requirements" python3 -m pip install --break-system-packages --ignore-installed -r "$INSTALL_DIR/requirements.txt"
+install_requirements() {
+  local pip=(python3 -m pip install -q --disable-pip-version-check)
+  [ "$NEW_DIR" -eq 1 ] && pip+=(--ignore-installed)  # packages from apt can't be replaced, only shadowed
+  "${pip[@]}" --break-system-packages -r requirements.txt 2>"$TMP/pip.log" && return 0
+  if grep -q "no such option" "$TMP/pip.log"; then "${pip[@]}" -r requirements.txt && return 0; fi
+  cat "$TMP/pip.log"
+  return 1
+}
+run "Installing requirements" install_requirements
 
 # --- 5. Ensure .env exists (env-driven config) -------------------------------
 if [ ! -f "$INSTALL_DIR/.env" ]; then
   header "Creating default .env"
-  run "Generating default environment" python3 -c \
-    "from app.env_maker import refine_env; print(refine_env(''))" \> "$INSTALL_DIR/.env"
+  python3 -c "from app.env_maker import refine_env; print(refine_env(''))" > "$INSTALL_DIR/.env"
+  ok "Default environment created"
 else
   ok "Environment file exists"
 fi
@@ -143,9 +188,27 @@ run "Creating projects/downloads/logs directories" \
   mkdir -p "$INSTALL_DIR/projects" "$INSTALL_DIR/downloads" "$INSTALL_DIR/logs"
 
 # --- 7. Create systemd service if systemd is available ------------------------
-if command -v systemctl &>/dev/null; then
+SYSTEMD=0; command -v systemctl &>/dev/null && [ -d /run/systemd/system ] && SYSTEMD=1
+WEB_PORT="$(grep -E '^DOCKLINER_PORT=' "$INSTALL_DIR/.env" | tail -n1 | cut -d= -f2 | tr -d '\r"' || true)"
+WEB_PORT="${WEB_PORT:-50021}"
+wait_healthy() {
+  local i good=0
+  for i in $(seq $(( ${DOCKLINER_WAIT:-90} / 2 ))); do
+    if python3 -c 'import sys, urllib.request as u; u.build_opener(u.ProxyHandler({})).open(sys.argv[1], timeout=3)' \
+       "http://127.0.0.1:$WEB_PORT/api/ping" 2>/dev/null; then
+      good=$((good + 1)); [ "$good" -ge 3 ] && return 0  # it has to stay up, not just answer once
+    else good=0; fi
+    sleep 2
+  done
+  return 1
+}
+if [ "$SYSTEMD" -eq 1 ] && [ -f "/etc/systemd/system/$SERVICE_NAME.service" ]; then
+  ok "Service $SERVICE_NAME exists; leaving it as it is"
+  systemctl is-active --quiet "$SERVICE_NAME" || systemctl start "$SERVICE_NAME" || warn "It could not be started; see 'journalctl -u $SERVICE_NAME'"
+elif [ "$SYSTEMD" -eq 1 ]; then
   header "Installing systemd service: $SERVICE_NAME"
-  cat > "/tmp/$SERVICE_NAME.service" <<EOF
+  DOCKER_GROUP=""; getent group docker >/dev/null && DOCKER_GROUP="Group=docker"
+  cat > "$TMP/$SERVICE_NAME.service" <<EOF
 [Unit]
 Description=DockLiner deployment manager
 After=network.target
@@ -153,7 +216,7 @@ After=network.target
 [Service]
 Type=simple
 User=root
-Group=docker
+$DOCKER_GROUP
 WorkingDirectory=$INSTALL_DIR
 Environment="PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 Environment="DOCKLINER_SERVICE=$SERVICE_NAME"
@@ -165,13 +228,15 @@ RestartSec=5
 [Install]
 WantedBy=multi-user.target
 EOF
-  run "Installing service file" mv "/tmp/$SERVICE_NAME.service" "/etc/systemd/system/$SERVICE_NAME.service"
+  NEW_SERVICE=1
+  run "Installing service file" install -m 644 "$TMP/$SERVICE_NAME.service" "/etc/systemd/system/$SERVICE_NAME.service"
   run "Reloading systemd" systemctl daemon-reload
   run "Enabling $SERVICE_NAME" systemctl enable "$SERVICE_NAME"
-  info "Starting service"
-  systemctl restart "$SERVICE_NAME" || warn "Service start failed; check 'systemctl status $SERVICE_NAME'"
+  run "Starting service" systemctl restart "$SERVICE_NAME"
+  run "Testing that DockLiner answers on port $WEB_PORT" wait_healthy
 else
   warn "systemd not detected; skipping service installation"
+  run "Testing that DockLiner can be loaded" python3 -c "import app.main"
   info "To start manually: python3 $INSTALL_DIR/main.py"
 fi
 
@@ -181,12 +246,11 @@ ok "DockLiner setup complete"
 info "Install dir : $INSTALL_DIR"
 info "Config file : $INSTALL_DIR/.env"
 info "Service     : $SERVICE_NAME"
-if command -v systemctl &>/dev/null; then
+if [ "$SYSTEMD" -eq 1 ]; then
   info "Status      : systemctl status $SERVICE_NAME"
   info "Logs        : journalctl -u $SERVICE_NAME -f"
 fi
-WEB_PORT=$(grep -E '^DOCKLINER_PORT=' "$INSTALL_DIR/.env" | cut -d'=' -f2 || echo "50021")
-info "Web UI      : http://$(hostname -I | awk '{print $1}'):$WEB_PORT"
-info "Default user: root / qwer.1234"
+info "Web UI      : http://$(hostname -I 2>/dev/null | awk '{print $1}' || echo 127.0.0.1):$WEB_PORT"
+[ "$NEW_DIR" -eq 0 ] || info "Default user: root / qwer.1234"
 printf "%b===============================================%b\n" "$BOLD" "$RESET"
-warn "Change the default password in Settings → Password after first login."
+[ "$NEW_DIR" -eq 0 ] || warn "Change the default password in Settings → Password after first login."

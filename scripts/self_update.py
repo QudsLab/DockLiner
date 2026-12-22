@@ -16,6 +16,8 @@ import urllib.request
 from datetime import datetime
 from pathlib import Path
 
+import upgrade_tools
+
 ROOT = Path(__file__).resolve().parent.parent
 STATE_FILE = ROOT / "logs" / "self_update.json"
 UPSTREAM = sys.argv[1] if len(sys.argv) > 1 else "origin/main"
@@ -50,10 +52,35 @@ def log(state, line):
 
 
 def fail(state, msg):
-    state["state"] = "error"
-    state["error"] = msg
     log(state, f"ERROR: {msg}")
+    finish_failed(state, msg)
+
+
+def finish_failed(state, msg):
+    """Ends a failed update: everything goes into a log file and the UI shows its path."""
+    state["state"] = "error"
+    try:
+        msg += "\nLog file: " + upgrade_tools.write_log(ROOT, state["log"], state.pop("server_output", ""))
+    except OSError:
+        pass
+    state["error"] = msg
+    save_state(state)
     sys.exit(1)
+
+
+def put_code_back(state):
+    """The files as they were before the update, local edits included."""
+    backup = Path(state.get("backup") or "")
+    r = subprocess.run([sys.executable, str(backup / "upgrade_tools.py"), "restore", str(ROOT), str(backup)],
+                       capture_output=True, text=True)
+    for line in (r.stdout + r.stderr).splitlines():
+        log(state, line)
+    if r.returncode == 0:
+        for line in git("stash", "list").stdout.splitlines():
+            if state.get("stash") and state["stash"] in line:
+                git("stash", "drop", "-q", line.split(":")[0])  # those edits are back in the files
+                break
+    return r.returncode == 0
 
 
 def restart_service(service):
@@ -160,22 +187,16 @@ def go_back(state, old_head, put_env_back, changed, old_boot):
     """The new version doesn't answer: put the previous one back. The database is only
     replaced when the previous version doesn't start with the current one."""
     url = state["ping"]
-    state["state"] = "error"
-    state["error"] = f"the new version did not start; going back to {old_head[:7]}"
-    log(state, "ERROR: " + state["error"])
-    for attempt in range(5):  # a crowded server can fail one git command; this one matters
-        r = reset_keep_env(old_head)
-        if r.returncode == 0:
+    state["server_output"] = upgrade_tools.server_output(ROOT, os.environ.get("DOCKLINER_SERVICE", ""))
+    log(state, f"ERROR: the new version did not start; going back to {old_head[:7]}")
+    for attempt in range(3):
+        restored = put_code_back(state)
+        if restored:
             break
-        log(state, f"git failed with code {r.returncode}: {(r.stderr or r.stdout).strip()[:300]}; trying again")
         time.sleep(2)
     put_env_back()
-    if r.returncode != 0:
-        fail(state, f"the previous version could not be put back; run: git reset --hard {old_head[:7]} (keep a copy of .env)")
-    if state.get("requirements_changed"):
-        base = [sys.executable, "-m", "pip", "install", "--disable-pip-version-check", "-q", "-r", "requirements.txt"]
-        if subprocess.run(base, cwd=str(ROOT), capture_output=True).returncode != 0:
-            subprocess.run(base + ["--break-system-packages"], cwd=str(ROOT), capture_output=True)
+    if not restored:
+        fail(state, f"the previous version could not be put back; its files are in {state.get('backup')}/code.tar.gz")
 
     def start_again():
         if restart(changed) == "process":
@@ -195,9 +216,9 @@ def go_back(state, old_head, put_env_back, changed, old_boot):
             fail(state, f"DockLiner is not answering and its database could not be restored: {e}")
         if not start_again():
             fail(state, f"DockLiner is on {old_head[:7]} again but is not answering; backup: {backup}")
-    state["error"] = f"The new version did not start, so DockLiner went back to {old_head[:7]}. Nothing was lost."
-    log(state, state["error"])
-    sys.exit(1)
+    msg = f"The new version did not start, so DockLiner went back to {old_head[:7]}. Nothing was lost."
+    log(state, msg)
+    finish_failed(state, msg)
 
 
 def main():
@@ -234,7 +255,8 @@ def main():
     dirty = bool(git("status", "--porcelain", "--untracked-files=no", "--", *not_env).stdout.strip())
     stashed = False
     if dirty:
-        r = git("stash", "push", "-m", f"dockliner-self-update {datetime.now().isoformat()}", "--", *not_env)
+        state["stash"] = f"dockliner-self-update {datetime.now().isoformat()}"
+        r = git("stash", "push", "-m", state["stash"], "--", *not_env)
         if r.returncode != 0:
             fail(state, "could not stash local changes: " + (r.stderr or r.stdout).strip())
         stashed = "No local changes" not in r.stdout
@@ -248,9 +270,8 @@ def main():
     else:
         r = git("merge", "--ff-only", UPSTREAM)
     if r.returncode != 0:
+        put_code_back(state)
         put_env_back()
-        if stashed:
-            git("stash", "pop")
         fail(state, "fast-forward failed: " + (r.stderr or r.stdout).strip()[:800])
     put_env_back()
 
