@@ -39,7 +39,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with: {python-version: "3.12"}
-      - run: choco uninstall nssm -y; Get-Command nssm -ErrorAction SilentlyContinue | ForEach-Object { Remove-Item $_.Source }
+      - run: Get-Command nssm -All -ErrorAction SilentlyContinue | ForEach-Object { Remove-Item $_.Source }  # test the install without a service
         shell: powershell
       - run: ./tests/install_upgrade.ps1
         shell: powershell

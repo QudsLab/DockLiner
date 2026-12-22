@@ -29,7 +29,7 @@ fixed_app
 bash "$SRC/setup.sh" > "$W/out" 2>&1; curl -fsS "$URL/api/ping" >/dev/null; systemctl is-active -q dockliner
 ok "install"
 
-echo "# my own edit" >> "$I/app/env_maker.py"; echo "# mine" >> "$I/.env"; mkdir -p "$I/projects/x"; echo data > "$I/projects/x/f"
+echo "# my own edit" >> "$I/app/env_maker.py"; printf '\n# mine\n' >> "$I/.env"; mkdir -p "$I/projects/x"; echo data > "$I/projects/x/f"
 snapshot > "$W/before"; OLD="$(git -C "$I" rev-parse HEAD)"
 back() { same; [ "$(git -C "$I" rev-parse HEAD)" = "$OLD" ]; [ -z "$(git -C "$I" stash list)" ]; }
 broken_app
