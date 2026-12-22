@@ -35,7 +35,7 @@ class CleanupService:
             return datetime.min
 
     @classmethod
-    def scan_projects(cls, db) -> List[Dict[str, Any]]:
+    def scan_projects(cls, db, sizes: bool = True) -> List[Dict[str, Any]]:
         root = Path(settings.PROJECTS_DIR)
         if not root.exists():
             return []
@@ -51,18 +51,19 @@ class CleanupService:
                 matched = registered_root.get(str(resolved))
             if matched:
                 continue
+            size = cls._folder_size(resolved) if sizes else 0
             orphans.append({
                 "type": "project",
                 "path": str(resolved),
                 "name": folder.name,
-                "size_bytes": cls._folder_size(resolved),
-                "size": cls._human_size(cls._folder_size(resolved)),
+                "size_bytes": size,
+                "size": cls._human_size(size),
                 "modified_at": cls._mtime(resolved).isoformat(),
             })
         return orphans
 
     @classmethod
-    def scan_downloads(cls) -> List[Dict[str, Any]]:
+    def scan_downloads(cls, sizes: bool = True) -> List[Dict[str, Any]]:
         from app.core.db import SessionLocal
         from app.models.project import Download
         db = SessionLocal()
@@ -83,12 +84,13 @@ class CleanupService:
                     resolved = folder.resolve()
                     if str(resolved) in tracked_paths:
                         continue
+                    size = cls._folder_size(resolved) if sizes else 0
                     orphans.append({
                         "type": "download",
                         "path": str(resolved),
                         "name": folder.name,
-                        "size_bytes": cls._folder_size(resolved),
-                        "size": cls._human_size(cls._folder_size(resolved)),
+                        "size_bytes": size,
+                        "size": cls._human_size(size),
                         "modified_at": cls._mtime(resolved).isoformat(),
                     })
             return orphans

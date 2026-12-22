@@ -206,7 +206,7 @@ a[href].btn-secondary:hover { background:var(--surface-cream-strong); }
 .settings-view > .grid { margin-bottom:24px; }
 .settings-view > .card:last-child,
 .settings-view > .grid:last-child { margin-bottom:0; }
-.settings-view + .settings-view { margin-top:24px; }
+.settings-view ~ .settings-view { margin-top:24px; }  /* not "+": a <style> may stand between two */
 .preset-preview {
   height:70px; border-radius:var(--radius-md); position:relative; overflow:hidden; margin-bottom:12px;
   border:1px solid var(--hairline); background:var(--canvas);

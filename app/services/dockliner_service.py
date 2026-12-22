@@ -18,10 +18,10 @@ class DockLinerService:
     _docker_cache_ttl: float = 5.0  # seconds
 
     @classmethod
-    def _cache_get(cls, key: str) -> Any:
+    def _cache_get(cls, key: str, ttl: Optional[float] = None) -> Any:
         now = time.time()
         entry = cls._docker_cache.get(key)
-        if entry and (now - entry[0]) < cls._docker_cache_ttl:
+        if entry and (now - entry[0]) < (ttl or cls._docker_cache_ttl):
             return entry[1]
         return None
 
@@ -146,28 +146,37 @@ class DockLinerService:
 
     @classmethod
     def docker_version(cls) -> str:
-        cached = cls._cache_get("version")
+        cached = cls._cache_get("version", 600)
         if cached is not None:
             return cached
         r = cls._run(["docker", "version", "--format", "{{.Client.Version}}"], timeout=5)
-        v = r.stdout.strip() if r.returncode == 0 else "unknown"
+        if r.returncode != 0:
+            return "unknown"
+        v = r.stdout.strip()
         cls._cache_set("version", v)
         cls._log("system", f"Docker version: {v}", "info")
         return v
 
     # ---- Containers ----
     @classmethod
-    def list_containers(cls) -> List[Dict[str, Any]]:
-        r = cls._with_preflight(["docker", "ps", "-a", "--format", "{{json .}}"], timeout=15)
+    def _list(cls, cmd: List[str]) -> List[Dict[str, Any]]:
+        """Rows of a `docker ... --format json` listing. That it answers shows the daemon is
+        up, so there is no slow `docker info` first."""
+        if not cls.docker_installed():
+            return []
+        r = cls._run(cmd, timeout=15)
+        cls._cache_set("running", r.returncode == 0)
         out: List[Dict[str, Any]] = []
-        if r.returncode != 0:
-            return out
-        for line in r.stdout.strip().splitlines():
+        for line in (r.stdout if r.returncode == 0 else "").strip().splitlines():
             try:
                 out.append(json.loads(line))
             except Exception:
                 pass
         return out
+
+    @classmethod
+    def list_containers(cls) -> List[Dict[str, Any]]:
+        return cls._list(["docker", "ps", "-a", "--format", "{{json .}}"])
 
     @classmethod
     def container_stats(cls) -> List[Dict[str, Any]]:
@@ -234,16 +243,7 @@ class DockLinerService:
     # ---- Images ----
     @classmethod
     def list_images(cls) -> List[Dict[str, Any]]:
-        r = cls._with_preflight(["docker", "images", "--format", "{{json .}}"], timeout=15)
-        out = []
-        if r.returncode != 0:
-            return out
-        for line in r.stdout.strip().splitlines():
-            try:
-                out.append(json.loads(line))
-            except Exception:
-                pass
-        return out
+        return cls._list(["docker", "images", "--format", "{{json .}}"])
 
     @classmethod
     def remove_image(cls, iid: str, force: bool = False) -> tuple:
@@ -257,29 +257,11 @@ class DockLinerService:
     # ---- Networks / Volumes ----
     @classmethod
     def list_networks(cls) -> List[Dict[str, Any]]:
-        r = cls._with_preflight(["docker", "network", "ls", "--format", "{{json .}}"], timeout=15)
-        out = []
-        if r.returncode != 0:
-            return out
-        for line in r.stdout.strip().splitlines():
-            try:
-                out.append(json.loads(line))
-            except Exception:
-                pass
-        return out
+        return cls._list(["docker", "network", "ls", "--format", "{{json .}}"])
 
     @classmethod
     def list_volumes(cls) -> List[Dict[str, Any]]:
-        r = cls._with_preflight(["docker", "volume", "ls", "--format", "{{json .}}"], timeout=15)
-        out = []
-        if r.returncode != 0:
-            return out
-        for line in r.stdout.strip().splitlines():
-            try:
-                out.append(json.loads(line))
-            except Exception:
-                pass
-        return out
+        return cls._list(["docker", "volume", "ls", "--format", "{{json .}}"])
 
     # ---- Docker daemon control ----
     @classmethod

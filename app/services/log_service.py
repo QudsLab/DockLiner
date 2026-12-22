@@ -64,8 +64,8 @@ class LogService:
         cls.add(source, f"{source} error: {type(exc).__name__}: {exc}", "error", details_str + "\n" + traceback.format_exc())
 
     @classmethod
-    def grouped_by_day(cls, limit_days: int = 30, project_id: Optional[int] = None, source: Optional[str] = None):
-        """Return { 'YYYY-MM-DD': [log dicts, ...], ... } for the last N days."""
+    def grouped_by_day(cls, limit_days: int = 30, project_id: Optional[int] = None, source: Optional[str] = None, limit: int = 500):
+        """Newest `limit` events. Return { 'YYYY-MM-DD': [log dicts, ...], ... } for the last N days."""
         db = cls._session()
         try:
             q = db.query(SystemLog)
@@ -76,7 +76,7 @@ class LogService:
             from datetime import timedelta
             since = datetime.utcnow() - timedelta(days=limit_days)
             q = q.filter(SystemLog.created_at >= since)
-            logs = q.order_by(SystemLog.created_at.desc()).all()
+            logs = q.order_by(SystemLog.id.desc()).limit(limit).all()
             out: Dict[str, list] = {}
             for log in logs:
                 day = (log.created_at or datetime.utcnow()).strftime("%Y-%m-%d")

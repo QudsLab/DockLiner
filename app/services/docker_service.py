@@ -97,8 +97,12 @@ class DockerService:
 
     @staticmethod
     def is_running() -> bool:
-        r = DockerService._run(["docker", "info"], timeout=5)
-        return r.returncode == 0
+        if DockerService._cache_get("running"):  # only a yes is kept, and only for seconds
+            return True
+        up = DockerService._run(["docker", "info"], timeout=5).returncode == 0
+        if up:
+            DockerService._cache_set("running", True)
+        return up
 
     @staticmethod
     def installed_version() -> str:

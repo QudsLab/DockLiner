@@ -7,10 +7,10 @@
   <div class="card-header" style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
     <div>
       <h2 class="section-title" style="margin:0;">System Logs</h2>
-      <p class="muted" style="margin:4px 0 0;font-size:12px;">Docker, daemon, deploy, and preflight events grouped by day.</p>
+      <p class="muted" style="margin:4px 0 0;font-size:12px;">Docker, daemon, deploy, and preflight events grouped by day. The newest 500 are shown.</p>
     </div>
     <div style="display:flex;gap:8px;align-items:center;">
-      <select id="logSource" class="form-control" style="min-width:140px;font-size:13px;" onchange="filterLogs()">
+      <select id="logSource" class="form-control" style="min-width:140px;font-size:13px;" onchange="refreshLogs()">
         <option value="">All sources</option>
         <option value="docker">docker</option>
         <option value="daemon">daemon</option>

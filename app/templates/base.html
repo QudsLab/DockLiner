@@ -130,15 +130,17 @@
   <meta name="theme-color" content="#f8fafc" media="(prefers-color-scheme: light)">
   <link rel="manifest" href="/static/manifest.json">
   <title>{% block title %}DockLiner{% endblock %}</title>
-  <link rel="icon" type="image/svg+xml" href="/static/img/icon.svg">
-  <link rel="stylesheet" href="/static/css/root.css?v=8">
-  <link rel="stylesheet" href="/static/css/components.css?v=8">
-  <script src="/static/js/common.js?v=5"></script>
+  <link rel="icon" type="image/svg+xml" href="{{ static_url('img/icon.svg') }}">
+  <link rel="stylesheet" href="{{ static_url('css/root.css') }}">
+  <link rel="stylesheet" href="{{ static_url('css/components.css') }}">
+  <script src="{{ static_url('js/common.js') }}"></script>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500&family=Cormorant+Garamond:wght@400;500&family=JetBrains+Mono:wght@400&display=swap" rel="stylesheet">
-  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:opsz,wght,FILL,GRAD@20,400,0,0&display=swap" rel="stylesheet">
+  <!-- media=print until loaded: the page is drawn without waiting for the font server. -->
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500&family=Cormorant+Garamond:wght@400;500&family=JetBrains+Mono:wght@400&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:opsz,wght,FILL,GRAD@20,400,0,0&display=block" rel="stylesheet" media="print" onload="this.media='all';document.documentElement.classList.add('icons-ready')">
   <style>
+html:not(.icons-ready) .material-symbols-outlined { visibility:hidden; width:1em; overflow:hidden; }  /* no icon names as text */
 .material-symbols-outlined { font-variation-settings: 'FILL' 0, 'wght' 400, 'GRAD' 0, 'opsz' 20; font-size: 1.15em; }
 .file-row .material-symbols-outlined { font-size: 18px; display:inline-flex; align-items:center; justify-content:center; width:22px; }
 .file-row.folder .material-symbols-outlined.folder { font-variation-settings: 'FILL' 1; }
@@ -347,7 +349,7 @@
   <!-- Mobile top bar: logo + theme toggle -->
   <div class="mobile-top-bar" style="position:fixed;top:0;left:0;right:0;z-index:60;">
     <a href="/" class="logo-wrap" style="text-decoration:none;">
-        <img src="/static/img/icon.svg" alt="" class="logo-m" id="mobileLogo">
+        <img src="{{ static_url('img/icon.svg') }}" alt="" class="logo-m" id="mobileLogo">
         <span class="brand-text" style="font-family:var(--ui-font-family,var(--font-display));font-size:20px;color:var(--logo-text);">Dock<span style="color:var(--primary);">Liner</span></span>
       </a>
       <div class="top-actions">
@@ -359,8 +361,8 @@
     <!-- Desktop nav -->
     <nav class="nav-bar">
       <a href="/" class="nav-brand logo-wrap" style="text-decoration:none;">
-        <img src="/static/img/icon.svg" alt="" class="logo logo-mobile" style="display:none;" width="28" height="28">
-        <img src="/static/img/{{ 'logo_light' if request.cookies.get('dockliner-theme') == 'light' else 'logo_dark' }}.svg" alt="DockLiner" class="logo logo-desktop" id="desktopLogo" style="display:none;" height="28">
+        <img src="{{ static_url('img/icon.svg') }}" alt="" class="logo logo-mobile" style="display:none;" width="28" height="28">
+        <img src="{{ static_url('img/logo_light.svg' if request.cookies.get('dockliner-theme') == 'light' else 'img/logo_dark.svg') }}" alt="DockLiner" class="logo logo-desktop" id="desktopLogo" style="display:none;" height="28">
         <span class="brand-text" style="font-family:var(--ui-font-family,var(--font-display));font-size:22px;color:var(--logo-text);">Dock<span style="color:var(--primary);">Liner</span></span>
       </a>
     <div class="nav-links">
@@ -489,7 +491,7 @@
     function swapLogo(theme) {
       const logo = document.getElementById('desktopLogo');
       if (!logo) return;
-      logo.src = theme === 'light' ? '/static/img/logo_light.svg' : '/static/img/logo_dark.svg';
+      logo.src = theme === 'light' ? {{ static_url('img/logo_light.svg')|tojson }} : {{ static_url('img/logo_dark.svg')|tojson }};
     }
     function updateMobileTopBar(theme) {
       // CSS variables now drive the mobile top bar; no inline override needed

@@ -1253,6 +1253,15 @@ def project_health(pid: int, db: Session = Depends(get_db), user: str = Depends(
         return {"enabled": False}
     return {"enabled": hc.enabled, "last_status": hc.last_status, "last_check": hc.last_check, "latency_ms": hc.last_latency_ms}
 
+@router.get("/projects/{pid}/files-changed")
+def project_files_changed(pid: int, db: Session = Depends(get_db), user: str = Depends(require_auth)):
+    """Looks at every file of the project, so the page asks for it after it is shown."""
+    p = db.query(Project).filter(Project.id == pid).first()
+    if not p:
+        raise HTTPException(status_code=404, detail="Not found")
+    from app.services.project_status_service import ProjectStatusService
+    return {"changed": ProjectStatusService.files_changed_since_deploy(p)}
+
 @router.get("/projects/{pid}/resources")
 def project_resources(pid: int, db: Session = Depends(get_db), user: str = Depends(require_auth)):
     p = db.query(Project).filter(Project.id == pid).first()
@@ -2176,8 +2185,8 @@ class LogsQuery(BaseModel):
     limit_days: int = 30
 
 @router.get("/logs")
-def list_logs(source: Optional[str] = None, limit_days: int = 30, user: str = Depends(require_auth)):
-    groups = LogService.grouped_by_day(limit_days=limit_days, source=source)
+def list_logs(source: Optional[str] = None, limit_days: int = 30, limit: int = 500, user: str = Depends(require_auth)):
+    groups = LogService.grouped_by_day(limit_days=limit_days, source=source, limit=max(1, min(limit, 5000)))
     return {"groups": groups}
 
 @router.delete("/logs")

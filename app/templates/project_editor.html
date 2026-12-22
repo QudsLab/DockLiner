@@ -2,18 +2,18 @@
 {% block title %}{{ project.name }} — Editor — DockLiner{% endblock %}
 {% block content %}
 
-<link rel="stylesheet" href="/static/vendor/codemirror/codemirror.min.css">
-<link id="cmTheme" rel="stylesheet" href="/static/vendor/codemirror/dracula.min.css">
-<script src="/static/vendor/codemirror/codemirror.min.js"></script>
-<script src="/static/vendor/codemirror/yaml.min.js"></script>
-<script src="/static/vendor/codemirror/shell.min.js"></script>
-<script src="/static/vendor/codemirror/simple-mode-addon.js?v=2"></script>
-<script src="/static/vendor/codemirror/dockerfile.min.js"></script>
-<script src="/static/vendor/codemirror/python.min.js"></script>
-<script src="/static/vendor/codemirror/javascript.min.js"></script>
-<script src="/static/vendor/codemirror/css.min.js"></script>
-<script src="/static/vendor/codemirror/xml.min.js"></script>
-<script src="/static/vendor/codemirror/markdown.min.js"></script>
+<link rel="stylesheet" href="{{ static_url('vendor/codemirror/codemirror.min.css') }}">
+<link id="cmTheme" rel="stylesheet" href="{{ static_url('vendor/codemirror/dracula.min.css') }}">
+<script src="{{ static_url('vendor/codemirror/codemirror.min.js') }}"></script>
+<script src="{{ static_url('vendor/codemirror/yaml.min.js') }}"></script>
+<script src="{{ static_url('vendor/codemirror/shell.min.js') }}"></script>
+<script src="{{ static_url('vendor/codemirror/simple-mode-addon.js') }}"></script>
+<script src="{{ static_url('vendor/codemirror/dockerfile.min.js') }}"></script>
+<script src="{{ static_url('vendor/codemirror/python.min.js') }}"></script>
+<script src="{{ static_url('vendor/codemirror/javascript.min.js') }}"></script>
+<script src="{{ static_url('vendor/codemirror/css.min.js') }}"></script>
+<script src="{{ static_url('vendor/codemirror/xml.min.js') }}"></script>
+<script src="{{ static_url('vendor/codemirror/markdown.min.js') }}"></script>
 
 <style>
 html,body{height:100%;overflow:hidden!important}

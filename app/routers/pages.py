@@ -3,10 +3,10 @@ from fastapi.responses import HTMLResponse
 from fastapi.templating import Jinja2Templates
 from sqlalchemy.orm import Session
 from app.core.db import get_db
+from app.core.assets import static_url
 from app.core.auth import require_auth
 from app.models.project import Project, Deployment, AccessToken, Download, SystemLog
 from app.services.dockliner_service import DockLinerService
-from app.services.docker_service import DockerService
 from app.services.project_status_service import ProjectStatusService
 from app.services.file_scanner import scan_local_dir
 from app.services.log_service import LogService
@@ -16,39 +16,60 @@ import urllib.parse
 
 router = APIRouter()
 templates = Jinja2Templates(directory="app/templates")
+templates.env.globals["static_url"] = static_url
 
 @router.get("/login", response_class=HTMLResponse)
 def login_page(request: Request):
     return templates.TemplateResponse(request, "login.html", {"request": request})
 
 import socket
+import threading
+import time
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
+
+_ips = {"public": "-", "private": "-", "at": 0.0}
+_ips_lock = threading.Lock()
+_pool = ThreadPoolExecutor(max_workers=8, thread_name_prefix="page")
+
+
+def _look_up_ips():
+    try:
+        try:
+            s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            s.settimeout(2)
+            s.connect(("8.8.8.8", 53))
+            _ips["private"] = s.getsockname()[0]
+            s.close()
+        except Exception:
+            pass
+        try:
+            with urllib.request.urlopen('https://api.ipify.org?format=json', timeout=5) as r:
+                _ips["public"] = json.loads(r.read().decode()).get('ip') or "-"
+        except Exception:
+            pass
+        # Look again in an hour, or in a minute when there was no answer.
+        _ips["at"] = time.time() - (3540 if _ips["public"] == "-" else 0)
+    finally:
+        _ips_lock.release()
+
 
 def _get_ips():
-    public = None
-    private = None
-    try:
-        with urllib.request.urlopen('https://api.ipify.org?format=json', timeout=5) as r:
-            public = json.loads(r.read().decode()).get('ip')
-    except Exception:
-        pass
-    try:
-        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        s.settimeout(2)
-        s.connect(("8.8.8.8", 53))
-        private = s.getsockname()[0]
-        s.close()
-    except Exception:
-        pass
-    return {"public": public or "-", "private": private or "-"}
+    """The last known addresses. They are looked up in the background: no page waits for
+    another website. The dashboard refreshes itself and then shows them."""
+    if time.time() - _ips["at"] > 3600 and _ips_lock.acquire(blocking=False):
+        threading.Thread(target=_look_up_ips, daemon=True).start()
+    return _ips
+
 
 @router.get("/", response_class=HTMLResponse)
 def dashboard(request: Request, db: Session = Depends(get_db), user: str = Depends(require_auth)):
     projects = db.query(Project).all()
     from app.services.cleanup_service import CleanupService
-    scan = CleanupService.scan(db)
+    version_job = _pool.submit(DockLinerService.docker_version)
+    images_job = _pool.submit(DockLinerService.list_images)
     containers = DockLinerService.list_containers()
-    images = DockLinerService.list_images()
+    images = images_job.result()
     running = sum(1 for c in containers if str(c.get('State','')).lower() == 'running')
     offline = len(containers) - running
     ips = _get_ips()
@@ -57,12 +78,12 @@ def dashboard(request: Request, db: Session = Depends(get_db), user: str = Depen
         "request": request, "projects": projects,
         "containers": containers, "images": images,
         "running_count": running, "offline_count": offline,
-        "orphan_downloads": scan["downloads"],
+        "orphan_downloads": CleanupService.scan_downloads(sizes=False),
         "ips": ips,
         "tokens": tokens,
         "docker_installed": DockLinerService.docker_installed(),
         "docker_running": DockLinerService.docker_running(),
-        "docker_version": DockLinerService.docker_version(),
+        "docker_version": version_job.result(),
     })
 
 @router.get("/projects", response_class=HTMLResponse)
@@ -220,27 +241,15 @@ def logs_page(request: Request, pid: int, db: Session = Depends(get_db), user: s
 
 @router.get("/logs", response_class=HTMLResponse)
 def system_logs_page(request: Request, db: Session = Depends(get_db), user: str = Depends(require_auth)):
-    groups = LogService.grouped_by_day(limit_days=30)
+    groups = LogService.grouped_by_day(limit_days=30, limit=500)
     return templates.TemplateResponse(request, "system_logs.html", {"request": request, "groups": groups})
 
 @router.get("/hub", response_class=HTMLResponse)
 def hub_page(request: Request, db: Session = Depends(get_db), user: str = Depends(require_auth)):
-    containers = []
-    images = []
-    docker_version = ""
-    docker_running = False
-    try:
-        containers = DockerService.list_containers()
-        images = DockerService.list_images()
-        docker_version = DockerService.installed_version()
-        docker_running = DockerService.is_running()
-    except Exception:
-        pass
+    images_job = _pool.submit(DockLinerService.list_images)
+    containers = DockLinerService.list_containers()
     return templates.TemplateResponse(request, "hub.html", {
-        "request": request, "containers": containers, "images": images,
-        "docker_installed": DockerService.is_installed(),
-        "docker_running": docker_running,
-        "docker_version": docker_version,
+        "request": request, "containers": containers, "images": images_job.result(),
     })
 
 @router.get("/projects/{pid}", response_class=HTMLResponse)
@@ -250,14 +259,12 @@ def project_detail_page(request: Request, pid: int, db: Session = Depends(get_db
         raise HTTPException(status_code=404, detail="Project not found")
     statuses = ProjectStatusService.sync_status(db, p, commit=True)
     tokens = db.query(AccessToken).all()
-    files_changed = ProjectStatusService.files_changed_since_deploy(p)
     return templates.TemplateResponse(request, "project_detail.html", {
         "request": request,
         "project": p,
         "tokens": tokens,
         "container_status": statuses["container_status"],
         "build_status": statuses["build_status"],
-        "files_changed": files_changed,
     })
 
 @router.get("/projects/{pid}/editor", response_class=HTMLResponse)

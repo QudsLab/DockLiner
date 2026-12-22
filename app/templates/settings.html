@@ -253,15 +253,17 @@
 
 <!-- Database Migrations -->
 <div class="settings-view" data-view="migrations" id="migrations">
-  <div class="card" id="migrations">
+  <div class="card">
     <h2 class="section-title">Database Migrations</h2>
     <div id="migrationStatus"></div>
     <div id="migrationList" style="margin-top:12px;"></div>
     <div id="migrationActions" style="margin-top:16px; display:none;">
       <button class="btn btn-danger" onclick="runSelectedMigrations()">Run selected migrations</button>
     </div>
-    <a class="btn btn-secondary btn-sm" href="/settings/database" style="margin-top:12px;">Open Database &amp; Migrations page →</a>
-    <a class="btn btn-secondary btn-sm" href="/settings/config" style="margin-top:12px;">Edit Configuration (.env) →</a>
+    <div class="sys-actions">
+    <a class="btn btn-secondary btn-sm" href="/settings/database">Open Database &amp; Migrations page →</a>
+    <a class="btn btn-secondary btn-sm" href="/settings/config">Edit Configuration (.env) →</a>
+    </div>
   </div>
 </div>
 

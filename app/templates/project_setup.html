@@ -2,12 +2,12 @@
 {% block title %}Project Setup — DockLiner{% endblock %}
 {% block content %}
 
-<link id="prismTheme" rel="stylesheet" href="/static/vendor/prism/prism.min.css">
-<script src="/static/vendor/prism/prism.min.js"></script>
-<script src="/static/vendor/prism/prism-yaml.min.js"></script>
-<script src="/static/vendor/prism/prism-docker.min.js"></script>
-<script src="/static/vendor/prism/prism-bash.min.js"></script>
-<script src="/static/vendor/prism/prism-ini.min.js"></script>
+<link id="prismTheme" rel="stylesheet" href="{{ static_url('vendor/prism/prism.min.css') }}">
+<script src="{{ static_url('vendor/prism/prism.min.js') }}"></script>
+<script src="{{ static_url('vendor/prism/prism-yaml.min.js') }}"></script>
+<script src="{{ static_url('vendor/prism/prism-docker.min.js') }}"></script>
+<script src="{{ static_url('vendor/prism/prism-bash.min.js') }}"></script>
+<script src="{{ static_url('vendor/prism/prism-ini.min.js') }}"></script>
 
 <style>
 .editor-outer{display:flex;border:1px solid var(--hairline);border-radius:0 0 var(--radius-md) var(--radius-md);overflow:hidden;background:var(--surface-card);min-height:360px}

@@ -75,6 +75,7 @@
 .history-card{background:var(--surface-card);border:1px solid var(--hairline);border-radius:var(--radius-lg);padding:14px}
 
 .deploy-warning{display:flex;align-items:center;gap:10px;margin-bottom:16px;padding:10px 14px;border-radius:8px;background:rgba(245,158,11,.12);border:1px solid rgba(245,158,11,.3);color:#f59e0b;font-size:13px;font-weight:600}
+.deploy-warning[hidden]{display:none}
 .deploy-warning .material-symbols-outlined{font-size:18px}
 
 .btn:disabled,.btn[disabled]{opacity:.45;pointer-events:none;cursor:not-allowed}
@@ -141,14 +142,12 @@
   </div>
 </div>
 
-<div id="deployWarnSlot" data-live>
-{% if files_changed %}
-<div class="deploy-warning" id="deployWarning">
+<div id="deployWarnSlot">
+<div class="deploy-warning" id="deployWarning" hidden>
   <span class="material-symbols-outlined">update</span>
   <span style="flex:1">Project files changed since last deploy.</span>
   <button class="btn btn-sm btn-secondary" onclick="pullAndRebuild(this, true)">Rebuild now</button>
 </div>
-{% endif %}
 </div>
 
 <section class="control-grid">
@@ -1012,6 +1011,14 @@ function openPortsModal(){
 }
 loadHistory();
 loadStats();
+async function loadFilesChanged(){
+  try{
+    const r = await fetch('/api/projects/'+pid+'/files-changed', {cache:'no-store'});
+    if(r.ok) document.getElementById('deployWarning').hidden = !(await r.json()).changed;
+  }catch(e){}
+}
+loadFilesChanged();
+document.addEventListener('dl:refreshed', loadFilesChanged);
 // Stats every 10s, status pills every 20s; both pause while the tab is hidden.
 statsTimer = autoRefresh(10000, loadStats);
 autoRefresh(20000, () => { if(!es) softRefresh(); });

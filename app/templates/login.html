@@ -4,10 +4,10 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Login — DockLiner</title>
-  <link rel="stylesheet" href="/static/css/root.css">
-  <link rel="stylesheet" href="/static/css/components.css">
+  <link rel="stylesheet" href="{{ static_url('css/root.css') }}">
+  <link rel="stylesheet" href="{{ static_url('css/components.css') }}">
   <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500&family=Cormorant+Garamond:wght@400;500&family=JetBrains+Mono:wght@400&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500&family=Cormorant+Garamond:wght@400;500&family=JetBrains+Mono:wght@400&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
   <style>
     body { display:flex; align-items:center; justify-content:center; min-height:100vh; }
     .login-card { width:360px; }
@@ -17,7 +17,7 @@
 <body>
   <div class="card login-card">
     <div class="nav-brand">
-      <img src="/static/img/icon.svg" alt="" width="28" height="28">
+      <img src="{{ static_url('img/icon.svg') }}" alt="" width="28" height="28">
       <span class="brand-text">Dock<span>Liner</span></span>
     </div>
     <form onsubmit="return doLogin(this)">

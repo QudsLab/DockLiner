@@ -13,7 +13,8 @@ class NoCacheHTMLMiddleware(BaseHTTPMiddleware):
             response.headers["Pragma"] = "no-cache"
             response.headers["Expires"] = "0"
         elif request.url.path.startswith("/static/") and "cache-control" not in response.headers:
-            # Revalidate on every use (an unchanged file is a tiny 304), so after an
-            # upgrade browsers pick up new JS/CSS without a hard refresh.
-            response.headers["Cache-Control"] = "no-cache"
+            # A link made by static_url() changes with the file, so it never has to be asked
+            # for again. Anything else is revalidated on every use.
+            forever = "v" in request.query_params and response.status_code in (200, 304)
+            response.headers["Cache-Control"] = "public, max-age=31536000, immutable" if forever else "no-cache"
         return response
