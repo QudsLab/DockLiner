@@ -44,3 +44,4 @@ for i in $(seq 60); do NOW=$(curl -fs $URL/api/ping || true); [ -n "$NOW" ] && [
 sleep 15
 test "$(git -C "$W/inst" rev-parse HEAD)" = "$(git rev-parse HEAD)"; curl -fsS $URL/api/ping >/dev/null; test "$(state)" != error
 echo "ok: good release installed"
+if journalctl -u $NAME --no-pager | grep -q "already in use"; then echo "a restart found its own port busy"; exit 1; fi

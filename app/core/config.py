@@ -132,6 +132,10 @@ def is_port_free(host: str, port: int) -> bool:
     """Return True if the given host/port is free to bind."""
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
         s.settimeout(0.5)
+        if os.name != "nt":
+            # Closed connections of a server that just stopped don't make the port busy. A
+            # listening one still does. (On Windows this option would hide even that.)
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try:
             s.bind((host, port))
             return True
