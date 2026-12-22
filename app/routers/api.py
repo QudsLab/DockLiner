@@ -1943,7 +1943,8 @@ def update_system_config(data: ConfigUpdate, user: str = Depends(require_auth)):
 
 @router.post("/system/restart")
 def restart_server(user: str = Depends(require_auth)):
-    service = os.environ.get("DOCKLINER_SERVICE", "")
+    from app.services.self_update_service import own_service
+    service = own_service()
     if service:
         if os.name == "nt":
             # Windows: try sc/netsvc, then fallback to dev restart

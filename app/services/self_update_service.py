@@ -50,6 +50,22 @@ def _out(*args: str, timeout: int = 60) -> str:
     return r.stdout.strip() if r.returncode == 0 else ""
 
 
+def own_service() -> str:
+    """The service DockLiner runs as, "" when it isn't one. On Linux systemd is asked: the
+    name in .env can be wrong, and restarting a name that doesn't exist does nothing."""
+    if os.name == "nt":
+        return os.environ.get("DOCKLINER_SERVICE", "")
+    try:
+        unit = Path("/proc/self/cgroup").read_text().strip().splitlines()[-1].rsplit("/", 1)[-1]
+        if unit.endswith(".service"):
+            r = subprocess.run(["systemctl", "show", "-p", "MainPID", "--value", unit], capture_output=True, text=True, timeout=10)
+            if r.stdout.strip() in (str(os.getpid()), str(os.getppid())):  # the reloader is the parent
+                return unit[:-len(".service")]
+    except Exception:
+        pass
+    return ""
+
+
 class SelfUpdateService:
     _lock = threading.Lock()
     _check_cache: Dict[str, Any] = {}
@@ -237,16 +253,17 @@ class SelfUpdateService:
             return False
 
     @staticmethod
-    def _start_outside_service(helper: List[str]) -> bool:
+    def _start_outside_service(helper: List[str], service: str) -> bool:
         """systemd kills everything a service started when it restarts it, the update helper
         too. As a unit of its own it survives, and can go back if the new version fails."""
         import shutil
-        if os.name == "nt" or not os.environ.get("INVOCATION_ID") or not shutil.which("systemd-run"):
+        if os.name == "nt" or not service or not shutil.which("systemd-run"):
             return False
         keep = [f"--setenv={k}={v}" for k, v in os.environ.items()
-                if k in ("PATH", "HOME", "LANG", "PYTHONPATH", "VIRTUAL_ENV", "DOCKLINER_SERVICE") and v]
+                if k in ("PATH", "HOME", "LANG", "PYTHONPATH", "VIRTUAL_ENV") and v] + [f"--setenv=DOCKLINER_SERVICE={service}"]
         try:
             r = subprocess.run(["systemd-run", "--quiet", "--collect", f"--unit=dockliner-update-{int(time.time())}",
+                                "--property=KillMode=process",  # a server it had to start itself must outlive it
                                 f"--working-directory={ROOT}", *keep, "--", *helper], capture_output=True, timeout=20)
             return r.returncode == 0
         except Exception:
@@ -319,8 +336,9 @@ class SelfUpdateService:
             state["requirements_changed"] = bool(info.get("requirements_changed"))
             cls._write_state(state)
             helper = [sys.executable, str(HELPER), upstream, str(os.getpid())]
-            if not cls._start_outside_service(helper):
-                subprocess.Popen(helper, **kwargs)
+            service = own_service()
+            if not cls._start_outside_service(helper, service):
+                subprocess.Popen(helper, env={**os.environ, "DOCKLINER_SERVICE": service}, **kwargs)
         except Exception as e:
             cls._fail(state, f"{type(e).__name__}: {e}")
         finally:

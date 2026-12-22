@@ -85,9 +85,9 @@ try:
     # a database folder as postgres makes it: other owner, private mode; also a link, an empty folder and an odd name
     inside("mkdir -p /data/pg/empty '/data/pg/a b'; echo users > /data/pg/table; ln -s table /data/pg/link; rm /data/from-image;"
            "chown -R 999:998 /data; chmod 700 /data/pg; chmod 1777 /data; chmod 640 /data/pg/table; echo up > /files/upload; echo hidden > /anon/x")
-    LIST = "cd /data; find . | sort | xargs -d '\\n' stat -c '%n %u:%g %a %F'; cat pg/table"
+    LIST = "cd /data; find . | sort | tr '\\n' '\\0' | xargs -0 stat -c '%n %u:%g %a %F'; cat pg/table"
     before = inside(LIST)
-    ok("test data is there", "999:998" in before and "1777" in before, before)
+    ok("test data is there", "./pg/table 999:998 640" in before and ". 999:998 1777" in before and "a b" in before, before)
 
     source("2", START)
     s, log = run(DeployService.update_stream, p, None, True)
