@@ -64,8 +64,9 @@ class LogService:
         cls.add(source, f"{source} error: {type(exc).__name__}: {exc}", "error", details_str + "\n" + traceback.format_exc())
 
     @classmethod
-    def grouped_by_day(cls, limit_days: int = 30, project_id: Optional[int] = None, source: Optional[str] = None, limit: int = 500):
-        """Newest `limit` events. Return { 'YYYY-MM-DD': [log dicts, ...], ... } for the last N days."""
+    def grouped_by_day(cls, limit_days: int = 30, project_id: Optional[int] = None, source: Optional[str] = None, limit: int = 500,
+                       before: Optional[int] = None):
+        """Newest `limit` events, or the newest before the event with id `before`. Return { 'YYYY-MM-DD': [log dicts, ...], ... } for the last N days."""
         db = cls._session()
         try:
             q = db.query(SystemLog)
@@ -73,6 +74,8 @@ class LogService:
                 q = q.filter(SystemLog.project_id == project_id)
             if source:
                 q = q.filter(SystemLog.source == source)
+            if before is not None:
+                q = q.filter(SystemLog.id < before)
             from datetime import timedelta
             since = datetime.utcnow() - timedelta(days=limit_days)
             q = q.filter(SystemLog.created_at >= since)

@@ -573,6 +573,8 @@ html:not(.icons-ready) .material-symbols-outlined { visibility:hidden; width:1em
       };
     })();
   </script>
+  <!-- Browsers that know this fetch the next page while the pointer is on its link. -->
+  <script type="speculationrules">{"prefetch":[{"where":{"selector_matches":".nav-link, .bottom-link, .projects-table a, .project-card a"},"eagerness":"moderate"}]}</script>
   {% block scripts %}{% endblock %}
 </body>
 </html>

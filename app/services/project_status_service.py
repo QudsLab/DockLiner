@@ -109,11 +109,11 @@ class ProjectStatusService:
         )
         if not row:
             return "not_built"
-        if row.status == "success":
-            return "build_success"
-        if row.status == "error":
-            return "build_failed"
-        return "building"
+        return ProjectStatusService.build_label(row.status)
+
+    @staticmethod
+    def build_label(status: str) -> str:
+        return {"success": "build_success", "error": "build_failed"}.get(status, "building")
 
     @staticmethod
     def sync_status(db, project, commit: bool = True) -> Dict[str, str]:

@@ -1,12 +1,13 @@
 from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
+from starlette.middleware import gzip
 from pathlib import Path
 from app.core.config import settings, resolve_port, resolve_hosts
 from app.core.db import init_db
 from app.core.error_middleware import ErrorLogMiddleware
 from app.core.cache_middleware import NoCacheHTMLMiddleware
 from app.core.migration_middleware import MigrationMiddleware
-from app.routers import api, mcp, pages
+from app.routers import api, mcp, overview, pages
 from app.services.dockliner_service import DockLinerService
 
 
@@ -17,8 +18,12 @@ def create_app() -> FastAPI:
     app.add_middleware(ErrorLogMiddleware)
     app.add_middleware(NoCacheHTMLMiddleware)
     app.add_middleware(MigrationMiddleware)
+    # Text goes out compressed. Older Starlette would also hold back live log streams, so not there.
+    if "text/event-stream" in getattr(gzip, "DEFAULT_EXCLUDED_CONTENT_TYPES", ()):
+        app.add_middleware(gzip.GZipMiddleware, minimum_size=1000, compresslevel=5)
     app.mount("/static", StaticFiles(directory="app/static"), name="static")
     app.include_router(pages.router)
+    app.include_router(overview.router)
     app.include_router(api.router)
     app.include_router(mcp.router)
     # Dispose of failed/stale/superseded downloads in the background. Started on

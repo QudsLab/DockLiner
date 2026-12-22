@@ -7,7 +7,7 @@
   <div class="card-header" style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
     <div>
       <h2 class="section-title" style="margin:0;">System Logs</h2>
-      <p class="muted" style="margin:4px 0 0;font-size:12px;">Docker, daemon, deploy, and preflight events grouped by day. The newest 500 are shown.</p>
+      <p class="muted" style="margin:4px 0 0;font-size:12px;">Docker, daemon, deploy, and preflight events grouped by day. Older ones load as you scroll.</p>
     </div>
     <div style="display:flex;gap:8px;align-items:center;">
       <select id="logSource" class="form-control" style="min-width:140px;font-size:13px;" onchange="refreshLogs()">
@@ -23,35 +23,15 @@
     </div>
   </div>
 
-  {% if groups %}
-    {% for day, logs in groups|dictsort(reverse=True) %}
-      <div class="log-day" data-day="{{ day }}">
-        <div class="log-day-header">{{ day }} <span class="muted">({{ logs|length }})</span></div>
-        <div class="log-list">
-          {% for log in logs %}
-            <div class="log-row" data-source="{{ log.source }}" data-level="{{ log.level }}">
-              <span class="log-time">{{ log.created_at[11:16] if log.created_at else '--:--' }}</span>
-              <span class="log-badge source-{{ log.source }}">{{ log.source }}</span>
-              <span class="log-badge level-{{ log.level }}">{{ log.level }}</span>
-              <span class="log-message">{{ log.message }}</span>
-              {% if log.project_id %}<span class="log-project">project #{{ log.project_id }}</span>{% endif %}
-              {% if log.details %}<button class="log-toggle" onclick="this.nextElementSibling.classList.toggle('open')">details</button>{% endif %}
-              {% if log.details %}<pre class="log-details">{{ log.details }}</pre>{% endif %}
-            </div>
-          {% endfor %}
-        </div>
-      </div>
-    {% endfor %}
-  {% else %}
-    <div class="empty-state">No system logs yet. Events appear when DockLiner talks to Docker or you start/stop the daemon.</div>
-  {% endif %}
+  <div id="logDays"></div>
+  <div id="logMore"></div>
 </div>
 
 <style>
 .log-day { margin-bottom: 18px; }
 .log-day-header { font-family: var(--font-mono); font-size: 15px; font-weight: 600; color: var(--ink); padding: 10px 0; border-bottom: 1px solid var(--hairline); margin-bottom: 6px; }
 .log-list { display: flex; flex-direction: column; gap: 6px; }
-.log-row { display: grid; grid-template-columns: 48px 70px 56px 1fr auto auto; gap: 10px; align-items: start; padding: 8px 10px; border-radius: var(--radius-md); background: var(--surface-soft); font-family: var(--font-mono); font-size: 12px; }
+.log-row { content-visibility: auto; contain-intrinsic-size: auto 38px; display: grid; grid-template-columns: 48px 70px 56px 1fr auto auto; gap: 10px; align-items: start; padding: 8px 10px; border-radius: var(--radius-md); background: var(--surface-soft); font-family: var(--font-mono); font-size: 12px; }
 .log-time { color: var(--muted); padding-top: 2px; }
 .log-message { color: var(--ink); word-break: break-word; }
 .log-badge { display: inline-block; padding: 2px 6px; border-radius: 999px; font-size: 10px; text-transform: uppercase; font-weight: 600; }
@@ -75,58 +55,69 @@
 </style>
 
 <script>
+const logDays = document.getElementById('logDays'), logMore = document.getElementById('logMore');
+let nextLog = null, logRun = 0, logBusy = false;
+
 async function refreshLogs(){
-  const source = document.getElementById('logSource').value;
-  const url = source ? `/api/logs?source=${encodeURIComponent(source)}` : '/api/logs';
-  const r = await fetch(url);
-  const d = await r.json().catch(() => ({}));
-  if (!r.ok || !d.groups) return;
-  renderGroups(d.groups);
+  logRun++; nextLog = null; logBusy = false;
+  logDays.innerHTML = skeleton(8);
+  await loadLogs(true);
 }
-
-function renderGroups(groups){
-  const container = document.querySelector('.card');
-  const old = container.querySelectorAll('.log-day, .empty-state');
-  old.forEach(el => el.remove());
-  const days = Object.keys(groups).sort().reverse();
-  if (!days.length) {
-    container.insertAdjacentHTML('beforeend', '<div class="empty-state">No system logs yet.</div>');
+async function loadLogs(first){
+  if(logBusy || (!first && nextLog === null)) return;
+  logBusy = true;
+  const run = logRun, q = new URLSearchParams({limit: 100});
+  const source = document.getElementById('logSource').value;
+  if(source) q.set('source', source);
+  if(!first) q.set('before', nextLog);
+  try{
+    const r = await fetch('/api/logs?' + q, {cache:'no-store'});
+    if(r.redirected){ location.href = '/login'; return; }
+    if(!r.ok) throw new Error('The server answered ' + r.status);
+    const d = await r.json();
+    if(run !== logRun) return;  // another filter was chosen meanwhile
+    if(first) logDays.innerHTML = '';
+    logMore.innerHTML = '';
+    addLogs(d.groups);
+    nextLog = d.next;
+    if(!logDays.children.length) logDays.innerHTML = '<div class="empty-state">No system logs yet. Events appear when DockLiner talks to Docker or you start/stop the daemon.</div>';
+  }catch(e){
+    if(run !== logRun) return;
+    if(first) logDays.innerHTML = '';
+    logMore.innerHTML = '<div class="load-error"><span></span><button type="button" class="btn btn-secondary btn-sm">Retry</button></div>';
+    logMore.querySelector('span').textContent = 'Could not load the logs. ' + e.message;
+    logMore.querySelector('button').onclick = () => first ? refreshLogs() : loadLogs(false);
     return;
+  }finally{ if(run === logRun) logBusy = false; }
+  watchEnd();
+}
+// Observing again reports the current position, so a short list keeps loading until it fills the page.
+const endSeen = 'IntersectionObserver' in window ? new IntersectionObserver(items => {
+  if(items.some(i => i.isIntersecting)) loadLogs(false);
+}, {rootMargin: '600px'}) : null;
+function watchEnd(){
+  if(!endSeen) return void (nextLog !== null && loadLogs(false));
+  endSeen.unobserve(logMore);
+  if(nextLog !== null) endSeen.observe(logMore);
+}
+
+function addLogs(groups){
+  const h = escapeHtml;
+  for(const day of Object.keys(groups).sort().reverse()){
+    const rows = groups[day].map(log => `<div class="log-row"><span class="log-time">${log.created_at ? h(log.created_at.slice(11, 16)) : '--:--'}</span><span class="log-badge source-${h(log.source)}">${h(log.source)}</span><span class="log-badge level-${h(log.level)}">${h(log.level)}</span><span class="log-message">${h(log.message)}</span>${log.project_id ? `<span class="log-project">project #${log.project_id}</span>` : ''}${log.details ? `<button class="log-toggle" onclick="this.nextElementSibling.classList.toggle('open')">details</button><pre class="log-details">${h(log.details)}</pre>` : ''}</div>`).join('');
+    const last = logDays.lastElementChild;
+    if(last && last.dataset.day === day) last.querySelector('.log-list').insertAdjacentHTML('beforeend', rows);
+    else logDays.insertAdjacentHTML('beforeend', `<div class="log-day" data-day="${h(day)}"><div class="log-day-header">${h(day)}</div><div class="log-list">${rows}</div></div>`);
   }
-  for (const day of days) {
-    const logs = groups[day];
-    let html = `<div class="log-day" data-day="${day}"><div class="log-day-header">${day} <span class="muted">(${logs.length})</span></div><div class="log-list">`;
-    for (const log of logs) {
-      const t = log.created_at ? log.created_at.slice(11, 16) : '--:--';
-      const details = log.details ? `<button class="log-toggle" onclick="this.nextElementSibling.classList.toggle('open')">details</button><pre class="log-details">${escapeHtml(log.details)}</pre>` : '';
-      const project = log.project_id ? `<span class="log-project">project #${log.project_id}</span>` : '';
-      html += `<div class="log-row" data-source="${log.source}" data-level="${log.level}"><span class="log-time">${t}</span><span class="log-badge source-${log.source}">${log.source}</span><span class="log-badge level-${log.level}">${log.level}</span><span class="log-message">${escapeHtml(log.message)}</span>${project}${details}</div>`;
-    }
-    html += '</div></div>';
-    container.insertAdjacentHTML('beforeend', html);
-  }
 }
 
-function filterLogs(){
-  const source = document.getElementById('logSource').value;
-  document.querySelectorAll('.log-row').forEach(row => {
-    row.style.display = !source || row.dataset.source === source ? 'grid' : 'none';
-  });
-  document.querySelectorAll('.log-day').forEach(day => {
-    const visible = day.querySelectorAll('.log-row:not([style*="none"])').length;
-    day.style.display = visible ? 'block' : 'none';
+function clearLogs(){
+  showConfirmModal('Clear all system logs?', 'This cannot be undone.', 'Clear', 'btn-danger', async () => {
+    const r = await fetch('/api/logs', {method: 'DELETE'});
+    showToast(r.ok ? 'Logs cleared' : 'Clear failed', r.ok ? 'success' : 'error');
+    if(r.ok) refreshLogs();
   });
 }
-
-async function clearLogs(){
-  showConfirmModal('Clear all system logs?', 'This cannot be undone.', 'Clear', 'btn-danger', async ()=>{
-    const r = await fetch('/api/logs', { method: 'DELETE' });
-    if (r.ok) renderGroups({});
-  });
-}
-
-function escapeHtml(s){
-  return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-}
+refreshLogs();
 </script>
 {% endblock %}

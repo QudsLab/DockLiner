@@ -79,6 +79,54 @@ async function softRefresh(){
   return __softRefreshing;
 }
 
+/* Draw one part of a page from a JSON address. The last answer of this tab is drawn at once and
+ * replaced when the fresh one arrives. `el` shows the error and a Retry button when there is
+ * nothing to draw. Returns a function that loads again; it resolves after drawing. */
+function liveData(url, draw, el){
+  const key = 'dl:' + url;
+  let last = null, running = null, warned = false;
+  const show = text => { if(text !== last){ draw(JSON.parse(text)); last = text; } };
+  try{ const old = sessionStorage.getItem(key); if(old) show(old); }catch(e){ last = null; }
+  const load = async () => {
+    try{
+      const r = await fetch(url, {cache:'no-store', signal: AbortSignal.timeout ? AbortSignal.timeout(40000) : undefined});
+      if(r.redirected){ location.href = '/login'; return; }
+      if(!r.ok) throw new Error('The server answered ' + r.status);
+      const text = await r.text();
+      show(text);
+      warned = false;
+      try{ sessionStorage.setItem(key, text); }catch(e){}
+    }catch(e){
+      if(last !== null){ if(!warned) showToast('Could not refresh. This is the last known state.', 'warn'); warned = true; return; }
+      if(!el) return;
+      el.innerHTML = '<div class="load-error"><span></span><button type="button" class="btn btn-secondary btn-sm">Retry</button></div>';
+      el.querySelector('span').textContent = 'Could not load this. ' + (e.name === 'TimeoutError' ? 'The server took too long.' : e.message);
+      el.querySelector('button').onclick = () => { el.innerHTML = skeleton(3); refresh(); };
+    }
+  };
+  // One request at a time. A refresh asked for after an action starts after the running one,
+  // which may still carry the old state.
+  const refresh = () => {
+    const mine = (running || Promise.resolve()).then(load);
+    running = mine;
+    return mine.finally(() => { if(running === mine) running = null; });
+  };
+  refresh.idle = () => running ? running : refresh();
+  refresh();
+  return refresh;
+}
+function skeleton(rows){
+  return '<div class="skel-list" aria-hidden="true">' + '<div class="skel skel-row"></div>'.repeat(rows) + '</div>';
+}
+/* Run fn once, when el comes near the visible part of the page. */
+function whenVisible(el, fn){
+  if(!el || !('IntersectionObserver' in window)) return fn();
+  const seen = new IntersectionObserver(items => {
+    if(items.some(i => i.isIntersecting)){ seen.disconnect(); fn(); }
+  }, {rootMargin: '300px'});
+  seen.observe(el);
+}
+
 function autoRefresh(ms, fn){
   const run = fn || softRefresh;
   let timer = null;

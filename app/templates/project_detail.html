@@ -126,12 +126,12 @@
 <div class="manage-hero">
   <div class="manage-title">
     <h1>{{ project.name }}</h1>
-    <div class="manage-meta" id="projMeta" data-live>
-        <span class="status-pill status-{{ container_status }}">{{ container_status }}</span>
-        <span class="status-pill status-{{ build_status }}">{{ build_status }}</span>
+    <div class="manage-meta" id="projMeta">
+        <span id="pillContainer" class="status-pill status-{{ container_status }}">{{ container_status }}</span>
+        <span id="pillBuild" class="status-pill status-{{ build_status }}">{{ build_status }}</span>
         {% if project.locked %}<span class="lock-pill"><span class="material-symbols-outlined" style="font-size:13px">lock</span>Locked</span>{% endif %}
         <span>Mode: {{ project.command_mode or 'compose' }}</span>
-        <span class="meta-path" title="{{ project.deploy_path }}">Path: {{ project.deploy_path }}</span>
+        <span class="meta-path" id="metaPath" title="{{ project.deploy_path }}">Path: {{ project.deploy_path }}</span>
       </div>
   </div>
   <div class="hero-actions">
@@ -196,7 +196,7 @@
   <!-- C: System Lifecycle -->
   <div class="control-card">
     <h3>System Lifecycle</h3>
-    <div class="lifecycle-grid" id="lifecycleGrid" data-live>
+    <div class="lifecycle-grid" id="lifecycleGrid">
       <button class="btn btn-secondary" id="btnStart" onclick="startActionStream('start')" {% if container_status == 'running' %}disabled{% endif %}>
         <span class="material-symbols-outlined">play_arrow</span>
         Start
@@ -514,9 +514,10 @@ async function startActionStream(action){
 
 /* Refresh status pills, buttons and stats in place once Docker settles. */
 async function refreshState(){
-  await softRefresh();
+  await loadStatus();
   loadStats();
   loadHistory();
+  loadFilesChanged();
 }
 
 async function appendRuntimeLogs(){
@@ -820,7 +821,7 @@ function restoreFileCopy(id){
     loadBackups();
   });
 }
-loadBackups();
+whenVisible(document.getElementById('backupsCard'), loadBackups);
 
 async function deleteOperation(opKey){
   showConfirmModal('Delete operation log?', 'This will permanently delete this operation log.', 'Delete', 'btn-danger', async ()=>{
@@ -844,7 +845,7 @@ async function saveRename(){
     closeModal('rename');
     document.querySelector('.manage-title h1').textContent = d.name || name;
     document.title = (d.name || name) + ' — DockLiner';
-    softRefresh();
+    loadStatus();
   } else {
     showToast(d.detail || 'Rename failed', 'error');
   }
@@ -1009,7 +1010,7 @@ function openPortsModal(){
   }
   openModal('ports');
 }
-loadHistory();
+whenVisible(document.getElementById('historyBody').closest('.history-card'), loadHistory);
 loadStats();
 async function loadFilesChanged(){
   try{
@@ -1018,10 +1019,21 @@ async function loadFilesChanged(){
   }catch(e){}
 }
 loadFilesChanged();
-document.addEventListener('dl:refreshed', loadFilesChanged);
+const loadStatus = liveData('/api/overview/projects/'+pid, d => {
+  const pill = (id, status) => { const el = document.getElementById(id); el.className = 'status-pill status-' + status; el.textContent = status; };
+  pill('pillContainer', d.container_status);
+  pill('pillBuild', d.build_status);
+  document.getElementById('btnStart').disabled = d.container_status === 'running';
+  document.getElementById('btnStop').disabled = ['idle','stopped','exited'].includes(d.container_status);
+  const path = document.getElementById('metaPath');
+  path.textContent = 'Path: ' + d.path;
+  path.title = d.path;
+  if(d.locked !== locked) setLockState(d.locked);
+});
 // Stats every 10s, status pills every 20s; both pause while the tab is hidden.
 statsTimer = autoRefresh(10000, loadStats);
-autoRefresh(20000, () => { if(!es) softRefresh(); });
+autoRefresh(20000, () => { if(!es) loadStatus.idle(); });
+autoRefresh(120000, () => { if(!es) loadFilesChanged(); });  // reads the whole project folder
 
 // Resume watching an operation that is still running (e.g. after navigating back).
 (async () => {

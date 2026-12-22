@@ -401,3 +401,13 @@ html[data-theme="light"] .preset-preview[data-preset="slate"] .pp-accent { backg
 
 /* The hidden attribute must win over component display rules */
 [hidden] { display:none !important; }
+
+/* Placeholders while a part of a page loads */
+.skel { display:block; border-radius:var(--radius-md); background:linear-gradient(90deg, rgba(148,163,184,.10) 25%, rgba(148,163,184,.22) 50%, rgba(148,163,184,.10) 75%); background-size:200% 100%; animation:skel 1.4s ease-in-out infinite; }
+.skel-row { height:58px; }
+.skel-list { display:flex; flex-direction:column; gap:8px; }
+.skel-num { width:2.2ch; height:1em; }
+.skel-text { width:min(9ch, 100%); height:1em; }
+@keyframes skel { from { background-position:200% 0; } to { background-position:-200% 0; } }
+@media (prefers-reduced-motion: reduce) { .skel { animation:none; } }
+.load-error { display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; padding:14px; border:1px solid var(--hairline); border-radius:var(--radius-md); color:var(--muted); font-size:13px; }

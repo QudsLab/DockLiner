@@ -9,7 +9,6 @@ from app.models.project import Project, Deployment, AccessToken, Download, Syste
 from app.services.dockliner_service import DockLinerService
 from app.services.project_status_service import ProjectStatusService
 from app.services.file_scanner import scan_local_dir
-from app.services.log_service import LogService
 from pathlib import Path
 import json
 import urllib.parse
@@ -22,84 +21,17 @@ templates.env.globals["static_url"] = static_url
 def login_page(request: Request):
     return templates.TemplateResponse(request, "login.html", {"request": request})
 
-import socket
-import threading
-import time
-import urllib.request
-from concurrent.futures import ThreadPoolExecutor
-
-_ips = {"public": "-", "private": "-", "at": 0.0}
-_ips_lock = threading.Lock()
-_pool = ThreadPoolExecutor(max_workers=8, thread_name_prefix="page")
-
-
-def _look_up_ips():
-    try:
-        try:
-            s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-            s.settimeout(2)
-            s.connect(("8.8.8.8", 53))
-            _ips["private"] = s.getsockname()[0]
-            s.close()
-        except Exception:
-            pass
-        try:
-            with urllib.request.urlopen('https://api.ipify.org?format=json', timeout=5) as r:
-                _ips["public"] = json.loads(r.read().decode()).get('ip') or "-"
-        except Exception:
-            pass
-        # Look again in an hour, or in a minute when there was no answer.
-        _ips["at"] = time.time() - (3540 if _ips["public"] == "-" else 0)
-    finally:
-        _ips_lock.release()
-
-
-def _get_ips():
-    """The last known addresses. They are looked up in the background: no page waits for
-    another website. The dashboard refreshes itself and then shows them."""
-    if time.time() - _ips["at"] > 3600 and _ips_lock.acquire(blocking=False):
-        threading.Thread(target=_look_up_ips, daemon=True).start()
-    return _ips
-
+def _page(request: Request, name: str):
+    """These pages come without data and load it as JSON from /api."""
+    return templates.TemplateResponse(request, name, {"request": request})
 
 @router.get("/", response_class=HTMLResponse)
-def dashboard(request: Request, db: Session = Depends(get_db), user: str = Depends(require_auth)):
-    projects = db.query(Project).all()
-    from app.services.cleanup_service import CleanupService
-    version_job = _pool.submit(DockLinerService.docker_version)
-    images_job = _pool.submit(DockLinerService.list_images)
-    containers = DockLinerService.list_containers()
-    images = images_job.result()
-    running = sum(1 for c in containers if str(c.get('State','')).lower() == 'running')
-    offline = len(containers) - running
-    ips = _get_ips()
-    tokens = db.query(AccessToken).all()
-    return templates.TemplateResponse(request, "dashboard.html", {
-        "request": request, "projects": projects,
-        "containers": containers, "images": images,
-        "running_count": running, "offline_count": offline,
-        "orphan_downloads": CleanupService.scan_downloads(sizes=False),
-        "ips": ips,
-        "tokens": tokens,
-        "docker_installed": DockLinerService.docker_installed(),
-        "docker_running": DockLinerService.docker_running(),
-        "docker_version": version_job.result(),
-    })
+def dashboard(request: Request, user: str = Depends(require_auth)):
+    return _page(request, "dashboard.html")
 
 @router.get("/projects", response_class=HTMLResponse)
-def projects_page(request: Request, db: Session = Depends(get_db), user: str = Depends(require_auth)):
-    from app.services.cleanup_service import CleanupService
-    registered = db.query(Project).all()
-    for p in registered:
-        ProjectStatusService.sync_status(db, p, commit=False)
-    db.commit()
-    scan = CleanupService.scan(db)
-    show_ports = False  # DockLiner no longer stores project ports in DB; ports come from Docker runtime only.
-    return templates.TemplateResponse(request, "projects.html", {
-        "request": request, "projects": registered, "tokens": db.query(AccessToken).all(),
-        "orphan_projects": scan["projects"], "orphan_downloads": scan["downloads"],
-        "show_ports": show_ports,
-    })
+def projects_page(request: Request, user: str = Depends(require_auth)):
+    return _page(request, "projects.html")
 
 @router.get("/projects/add", response_class=HTMLResponse)
 def projects_add_page(request: Request, db: Session = Depends(get_db), user: str = Depends(require_auth)):
@@ -240,31 +172,25 @@ def logs_page(request: Request, pid: int, db: Session = Depends(get_db), user: s
     return templates.TemplateResponse(request, "logs.html", {"request": request, "project": p, "logs": logs})
 
 @router.get("/logs", response_class=HTMLResponse)
-def system_logs_page(request: Request, db: Session = Depends(get_db), user: str = Depends(require_auth)):
-    groups = LogService.grouped_by_day(limit_days=30, limit=500)
-    return templates.TemplateResponse(request, "system_logs.html", {"request": request, "groups": groups})
+def system_logs_page(request: Request, user: str = Depends(require_auth)):
+    return _page(request, "system_logs.html")
 
 @router.get("/hub", response_class=HTMLResponse)
-def hub_page(request: Request, db: Session = Depends(get_db), user: str = Depends(require_auth)):
-    images_job = _pool.submit(DockLinerService.list_images)
-    containers = DockLinerService.list_containers()
-    return templates.TemplateResponse(request, "hub.html", {
-        "request": request, "containers": containers, "images": images_job.result(),
-    })
+def hub_page(request: Request, user: str = Depends(require_auth)):
+    return _page(request, "hub.html")
 
 @router.get("/projects/{pid}", response_class=HTMLResponse)
 def project_detail_page(request: Request, pid: int, db: Session = Depends(get_db), user: str = Depends(require_auth)):
     p = db.query(Project).filter(Project.id == pid).first()
     if not p:
         raise HTTPException(status_code=404, detail="Project not found")
-    statuses = ProjectStatusService.sync_status(db, p, commit=True)
     tokens = db.query(AccessToken).all()
     return templates.TemplateResponse(request, "project_detail.html", {
         "request": request,
         "project": p,
         "tokens": tokens,
-        "container_status": statuses["container_status"],
-        "build_status": statuses["build_status"],
+        "container_status": p.status or "idle",  # last known; the page asks Docker once it is open
+        "build_status": ProjectStatusService.build_status_from_db(db, p),
     })
 
 @router.get("/projects/{pid}/editor", response_class=HTMLResponse)

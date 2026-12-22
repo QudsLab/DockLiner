@@ -37,91 +37,67 @@
     <p>Overview of projects, containers, and images.</p>
   </div>
 
-  <section class="dash-section" id="dashOverview" data-live>
+  <section class="dash-section" id="dashOverview">
     <h2>Overview</h2>
     <div class="dash-grid">
       <div class="dash-card">
         <div class="label">Projects</div>
-        <div class="value">{{ projects|length }}</div>
+        <div class="value" data-value="projects"><span class="skel skel-num"></span></div>
       </div>
       <div class="dash-card">
         <div class="label">Containers</div>
-        <div class="value">{{ containers|length }}</div>
+        <div class="value" data-value="containers"><span class="skel skel-num"></span></div>
       </div>
       <div class="dash-card">
         <div class="label">Images</div>
-        <div class="value">{{ images|length }}</div>
+        <div class="value" data-value="images"><span class="skel skel-num"></span></div>
       </div>
       <div class="dash-card">
         <div class="label">Orphan Downloads</div>
-        <div class="value">{{ orphan_downloads|length }}</div>
+        <div class="value" data-value="orphan_downloads"><span class="skel skel-num"></span></div>
       </div>
     </div>
   </section>
 
-  <section class="dash-section" id="dashDocker" data-live>
+  <section class="dash-section" id="dashDocker">
     <h2>Docker</h2>
     <div class="dash-grid">
       <div class="dash-card">
         <div class="label">Containers</div>
-        <div class="value">{{ containers|length }}</div>
+        <div class="value" data-value="containers"><span class="skel skel-num"></span></div>
       </div>
       <div class="dash-card">
         <div class="label">Images</div>
-        <div class="value">{{ images|length }}</div>
+        <div class="value" data-value="images"><span class="skel skel-num"></span></div>
       </div>
       <div class="dash-card">
         <div class="label">Running</div>
-        <div class="value">{{ running_count }}</div>
+        <div class="value" data-value="active"><span class="skel skel-num"></span></div>
       </div>
       <div class="dash-card">
         <div class="label">Offline</div>
-        <div class="value">{{ offline_count }}</div>
+        <div class="value" data-value="offline"><span class="skel skel-num"></span></div>
       </div>
     </div>
 
-    {% if not docker_installed %}
-    <div style="padding:12px;background:rgba(198,69,69,0.1);border-radius:var(--radius-md);color:var(--error);font-size:13px;margin-top:12px;">
-      Docker is not installed. <a href="https://docs.docker.com/engine/install/" target="_blank" class="btn btn-secondary btn-sm" style="text-decoration:none;">Install Docker</a>.
-    </div>
-    {% elif docker_installed and not docker_running %}
-    <div style="padding:12px;background:rgba(198,69,69,0.1);border-radius:var(--radius-md);color:var(--error);font-size:13px;margin-top:12px;">
-      Docker is installed but the daemon is not running.
-    </div>
-    {% endif %}
+    <div id="dockerNote"></div>
   </section>
 
-  <section class="dash-section" id="dashSystem" data-live>
+  <section class="dash-section" id="dashSystem">
     <h2>System</h2>
     <div class="dash-grid-3">
       <div class="dash-card">
         <div class="label">Engine</div>
-        <div class="value value-sm">
-          {% if docker_installed and docker_running %}
-            {{ docker_version or 'Running' }}
-          {% elif docker_installed and not docker_running %}
-            <span style="color:var(--error);">Stopped</span>
-          {% else %}
-            <span style="color:var(--error);">Not installed</span>
-          {% endif %}
-        </div>
-        {% if docker_installed %}
-        <div class="sub">{% if docker_running %}Daemon is running{% else %}Daemon is stopped{% endif %}</div>
-        {% if docker_running %}
-        <button class="btn btn-danger btn-sm" onclick="daemonAction(this,'stop')">Turn Off Daemon</button>
-        {% else %}
-        <button class="btn btn-primary btn-sm" onclick="daemonAction(this,'start')">Turn On Daemon</button>
-        {% endif %}
-        {% endif %}
+        <div id="engine"><div class="value value-sm"><span class="skel skel-text"></span></div></div>
       </div>
 
       <div class="dash-card">
         <div class="label">Public IP</div>
-        <div class="value value-sm" style="font-family:var(--font-mono)">{{ ips.public }}</div>
+        <div class="value value-sm" data-value="ip_public"><span class="skel skel-text"></span></div>
       </div>
       <div class="dash-card">
         <div class="label">Private IP</div>
-        <div class="value value-sm" style="font-family:var(--font-mono)">{{ ips.private }}</div>
+        <div class="value value-sm" data-value="ip_private"><span class="skel skel-text"></span></div>
       </div>
     </div>
   </section>
@@ -135,12 +111,39 @@
       const r = await fetch('/api/docker/' + action + '-daemon', {method:'POST'});
       const d = await r.json().catch(()=>({}));
       showToast(r.ok ? ('Docker daemon ' + (action === 'stop' ? 'stopped' : 'started')) : (d.detail || 'Failed'), r.ok ? 'success' : 'error');
-      await softRefresh();
+      await loadDocker();
     });
     if(action === 'stop') showConfirmModal('Stop Docker?', 'All running containers will go offline.', 'Stop Docker', 'btn-danger', go);
     else go();
   }
-  autoRefresh(15000, () => softRefresh());
+  function setValue(name, value){
+    document.querySelectorAll('[data-value="' + name + '"]').forEach(el => { el.textContent = value; });
+  }
+  let ipTries = 0;
+  const loadCounts = liveData('/api/overview/dashboard', d => {
+    setValue('projects', d.projects);
+    setValue('orphan_downloads', d.orphan_downloads);
+    for(const k of ['public', 'private']) if(d.ips[k] || !d.ips.pending) setValue('ip_' + k, d.ips[k] || '-');
+    // The addresses are being looked up: ask again soon.
+    if(d.ips.pending && ipTries++ < 5) setTimeout(() => loadCounts(), 1500);
+  });
+  const loadDocker = liveData('/api/overview/docker', d => {
+    setValue('containers', d.containers);
+    setValue('images', d.images);
+    setValue('active', d.active);
+    setValue('offline', d.containers - d.active);
+    document.getElementById('dockerNote').innerHTML = d.running ? '' :
+      '<div style="padding:12px;background:rgba(198,69,69,0.1);border-radius:var(--radius-md);color:var(--error);font-size:13px;margin-top:12px;">' +
+      (d.installed ? 'Docker is installed but the daemon is not running.' :
+        'Docker is not installed. <a href="https://docs.docker.com/engine/install/" target="_blank" rel="noopener" class="btn btn-secondary btn-sm" style="text-decoration:none;">Install Docker</a>.') + '</div>';
+    const off = t => '<span style="color:var(--error);">' + t + '</span>';
+    document.getElementById('engine').innerHTML =
+      '<div class="value value-sm">' + (d.running ? escapeHtml(d.version || 'Running') : off(d.installed ? 'Stopped' : 'Not installed')) + '</div>' +
+      (!d.installed ? '' : d.running
+        ? '<div class="sub">Daemon is running</div><button class="btn btn-danger btn-sm" onclick="daemonAction(this,\'stop\')">Turn Off Daemon</button>'
+        : '<div class="sub">Daemon is stopped</div><button class="btn btn-primary btn-sm" onclick="daemonAction(this,\'start\')">Turn On Daemon</button>');
+  }, document.getElementById('dockerNote'));
+  autoRefresh(15000, () => { loadCounts.idle(); loadDocker.idle(); });
   </script>
 </div>
 

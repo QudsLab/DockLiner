@@ -122,13 +122,9 @@ class SelfUpdateService:
         """Cheap local info (no network)."""
         if not cls.is_git_checkout():
             return {"git": False}
-        return {
-            "git": True,
-            "branch": _out("rev-parse", "--abbrev-ref", "HEAD"),
-            "commit": _out("rev-parse", "--short", "HEAD"),
-            "commit_date": _out("log", "-1", "--format=%cI"),
-            "commit_subject": _out("log", "-1", "--format=%s"),
-        }
+        commit, date, subject = (_out("log", "-1", "--format=%h%n%cI%n%s").split("\n", 2) + ["", "", ""])[:3]
+        return {"git": True, "branch": _out("rev-parse", "--abbrev-ref", "HEAD"),
+                "commit": commit, "commit_date": date, "commit_subject": subject}
 
     @classmethod
     def _upstream(cls) -> str:

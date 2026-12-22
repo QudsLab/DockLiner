@@ -5,60 +5,14 @@
 <h1 class="hero-title">Hub</h1>
 <p class="section-subtitle">Containers, images and logs.</p>
 
-<div class="card" style="margin-bottom:16px;" id="hubContainers" data-live>
-  <h2 class="section-title" style="margin-bottom:12px;">Containers <span class="count-badge">{{ containers|length }}</span></h2>
-  {% if containers %}
-  <div class="docker-list">
-    {% for c in containers %}
-    <div class="docker-row" data-id="{{ c.ID }}">
-      <div class="docker-main">
-        <div class="docker-name">{{ c.Names or c.ID[:12] }}</div>
-        <div class="docker-meta">{{ c.Image }} · {{ c.ID[:12] }}</div>
-      </div>
-      <div class="docker-tags">
-        {% if c.State == 'running' %}
-        <span class="status-pill status-running">{{ c.Status }}</span>
-        {% else %}
-        <span class="status-pill status-idle">{{ c.Status }}</span>
-        {% endif %}
-        {% if c.Ports %}
-        <span class="status-pill">{{ c.Ports }}</span>
-        {% endif %}
-      </div>
-      <div class="docker-actions">
-        <button class="btn btn-secondary btn-sm" onclick="viewLogs('{{ c.ID }}')">Logs</button>
-        {% if c.State == 'running' %}
-        <button class="btn btn-secondary btn-sm" onclick="stopContainer('{{ c.ID }}')">Stop</button>
-        {% endif %}
-        <button class="btn btn-danger btn-sm" onclick="removeContainer('{{ c.ID }}')">Remove</button>
-      </div>
-    </div>
-    {% endfor %}
-  </div>
-  {% else %}
-  <div class="empty">No containers</div>
-  {% endif %}
+<div class="card" style="margin-bottom:16px;">
+  <h2 class="section-title" style="margin-bottom:12px;">Containers <span class="count-badge" id="containerCount"></span></h2>
+  <div class="docker-list" id="containerList"></div>
 </div>
 
-<div class="card" id="hubImages" data-live>
-  <h2 class="section-title" style="margin-bottom:12px;">Images <span class="count-badge">{{ images|length }}</span></h2>
-  {% if images %}
-  <div class="docker-list">
-    {% for i in images %}
-    <div class="docker-row">
-      <div class="docker-main">
-        <div class="docker-name">{{ i.Repository or '&lt;none&gt;' }}:{{ i.Tag or 'latest' }}</div>
-        <div class="docker-meta">{{ i.ID[7:19] if i.ID else '' }} · {{ i.Size or '' }}</div>
-      </div>
-      <div class="docker-actions">
-        <button class="btn btn-danger btn-sm" onclick="removeImage('{{ i.ID }}')">Remove</button>
-      </div>
-    </div>
-    {% endfor %}
-  </div>
-  {% else %}
-  <div class="empty">No images</div>
-  {% endif %}
+<div class="card">
+  <h2 class="section-title" style="margin-bottom:12px;">Images <span class="count-badge" id="imageCount"></span></h2>
+  <div class="docker-list" id="imageList"></div>
 </div>
 
 <!-- Log viewer modal -->
@@ -103,7 +57,7 @@ async function stopContainer(id){
     try{
       const r = await fetch('/api/docker/containers/' + encodeURIComponent(id) + '/stop', {method:'POST'});
       if(!r.ok){ const d = await r.json().catch(()=>({})); showToast(d.detail || 'Stop failed', 'error'); }
-      else { showToast('Container stopped', 'success'); softRefresh(); }
+      else { showToast('Container stopped', 'success'); loadContainers(); }
     }catch(e){ showToast('Stop failed: ' + e.message, 'error'); }
   });
 }
@@ -112,7 +66,7 @@ async function removeContainer(id){
     try{
       const r = await fetch('/api/docker/containers/' + encodeURIComponent(id), {method:'DELETE'});
       if(!r.ok){ const d = await r.json().catch(()=>({})); showToast(d.detail || 'Remove failed', 'error'); }
-      else { showToast('Container removed', 'success'); softRefresh(); }
+      else { showToast('Container removed', 'success'); loadContainers(); }
     }catch(e){ showToast('Remove failed: ' + e.message, 'error'); }
   });
 }
@@ -121,7 +75,7 @@ async function removeImage(id){
     try{
       const r = await fetch('/api/docker/images/' + encodeURIComponent(id), {method:'DELETE'});
       if(!r.ok){ const d = await r.json().catch(()=>({})); showToast(d.detail || 'Remove failed', 'error'); }
-      else { showToast('Image removed', 'success'); softRefresh(); }
+      else { showToast('Image removed', 'success'); loadImages(); }
     }catch(e){ showToast('Remove failed: ' + e.message, 'error'); }
   });
 }
@@ -129,12 +83,39 @@ async function removeImage(id){
 document.getElementById('log-modal').addEventListener('click', e => {
   if(e.target.id === 'log-modal') closeLogModal();
 });
-autoRefresh(15000, () => softRefresh());
+
+const containerList = document.getElementById('containerList'), imageList = document.getElementById('imageList');
+containerList.innerHTML = imageList.innerHTML = skeleton(3);
+const button = (action, id, label, cls) => `<button class="btn ${cls} btn-sm" data-action="${action}" data-id="${escapeHtml(id)}">${label}</button>`;
+const loadContainers = liveData('/api/overview/containers', d => {
+  document.getElementById('containerCount').textContent = d.containers.length;
+  containerList.innerHTML = d.containers.map(c => {
+    const on = c.State === 'running';
+    return `<div class="docker-row">
+      <div class="docker-main"><div class="docker-name">${escapeHtml(c.Names || c.ID.slice(0, 12))}</div><div class="docker-meta">${escapeHtml(c.Image)} · ${escapeHtml(c.ID.slice(0, 12))}</div></div>
+      <div class="docker-tags"><span class="status-pill status-${on ? 'running' : 'idle'}">${escapeHtml(c.Status)}</span>${c.Ports ? `<span class="status-pill">${escapeHtml(c.Ports)}</span>` : ''}</div>
+      <div class="docker-actions">${button('logs', c.ID, 'Logs', 'btn-secondary')}${on ? button('stop', c.ID, 'Stop', 'btn-secondary') : ''}${button('remove', c.ID, 'Remove', 'btn-danger')}</div>
+    </div>`;
+  }).join('') || '<div class="empty">No containers</div>';
+}, containerList);
+const loadImages = liveData('/api/overview/images', d => {
+  document.getElementById('imageCount').textContent = d.images.length;
+  imageList.innerHTML = d.images.map(i => `<div class="docker-row">
+      <div class="docker-main"><div class="docker-name">${escapeHtml(i.Repository || '<none>')}:${escapeHtml(i.Tag || 'latest')}</div><div class="docker-meta">${escapeHtml(i.ID.replace('sha256:', '').slice(0, 12))} · ${escapeHtml(i.Size)}</div></div>
+      <div class="docker-actions">${button('remove-image', i.ID, 'Remove', 'btn-danger')}</div>
+    </div>`).join('') || '<div class="empty">No images</div>';
+}, imageList);
+const ACTIONS = {logs: viewLogs, stop: stopContainer, remove: removeContainer, 'remove-image': removeImage};
+for(const list of [containerList, imageList]) list.addEventListener('click', e => {
+  const b = e.target.closest('[data-action]');
+  if(b) ACTIONS[b.dataset.action](b.dataset.id);
+});
+autoRefresh(15000, () => { loadContainers.idle(); loadImages.idle(); });
 </script>
 
 <style>
 .docker-list{display:flex;flex-direction:column;gap:8px}
-.docker-row{display:grid;grid-template-columns:1fr auto auto;align-items:center;gap:12px;padding:12px 14px;border:1px solid var(--hairline);border-radius:var(--radius-md)}
+.docker-row{content-visibility:auto;contain-intrinsic-size:auto 64px;display:grid;grid-template-columns:1fr auto auto;align-items:center;gap:12px;padding:12px 14px;border:1px solid var(--hairline);border-radius:var(--radius-md)}
 .docker-main{min-width:180px}
 .docker-name{font-weight:600;color:var(--ink);font-size:14px;word-break:break-word}
 .docker-meta{font-size:12px;color:var(--muted);margin-top:2px}

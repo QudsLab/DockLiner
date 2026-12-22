@@ -1,4 +1,5 @@
 import os
+import time
 import shutil
 from pathlib import Path
 from typing import List, Dict, Any
@@ -16,15 +17,29 @@ class CleanupService:
             i += 1
         return f"{n:.1f} {units[i]}"
 
-    @staticmethod
-    def _folder_size(path: Path) -> int:
-        total = 0
-        for root, dirs, files in os.walk(str(path)):
-            for f in files:
-                try:
-                    total += os.path.getsize(os.path.join(root, f))
-                except Exception:
-                    pass
+    _sizes: Dict[str, tuple] = {}
+
+    @classmethod
+    def _folder_size(cls, path: Path) -> int:
+        """Size of everything inside. Remembered for a few minutes: a big folder takes long."""
+        known = cls._sizes.get(str(path))
+        if known and time.monotonic() - known[0] < 300:
+            return known[1]
+        total, todo = 0, [str(path)]
+        while todo:
+            try:
+                with os.scandir(todo.pop()) as entries:
+                    for e in entries:
+                        try:
+                            if e.is_dir(follow_symlinks=False):
+                                todo.append(e.path)
+                            else:
+                                total += e.stat().st_size
+                        except OSError:
+                            pass
+            except OSError:
+                pass
+        cls._sizes[str(path)] = (time.monotonic(), total)
         return total
 
     @staticmethod

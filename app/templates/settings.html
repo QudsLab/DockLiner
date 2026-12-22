@@ -176,7 +176,7 @@
 <div class="settings-view" data-view="mcp" id="mcp">
   <div class="card" id="mcpCard" style="display:none;">
     <h2 class="section-title">Remote access (MCP)</h2>
-    <p class="sys-note">Lets an AI client such as Claude Code manage this server over HTTPS. Endpoint: <code id="mcpUrl"></code>. It is off until a key exists.</p>
+    <p class="sys-note">Lets an AI client such as Claude Code manage this server over HTTPS. Endpoint: <code id="mcpUrl"></code>. It is off until a key exists. Create a key to get the command that connects Claude Code.</p>
     <p id="mcpHttp" style="display:none;color:var(--warning);font-size:13px;">This page is not on HTTPS. The endpoint refuses remote connections until DockLiner is behind an HTTPS proxy.</p>
     <form id="mcpForm" style="margin-top:12px;" onsubmit="createMcpKey(event)">
       <div class="form-row">
@@ -194,10 +194,18 @@
       <button class="btn btn-primary" id="mcpBtn">Create key</button>
     </form>
     <div id="mcpNew" style="display:none;margin-top:16px;padding:14px;border:1px solid var(--primary);border-radius:var(--radius-lg);">
-      <strong>Copy this command now. The key is not shown again.</strong>
+      <strong>Connect Claude Code: run this on your own computer</strong>
+      <ol class="mcp-steps">
+        <li>Copy the command below now. The key in it is not shown again.</li>
+        <li>On the computer where you use Claude Code, open a terminal (PowerShell on Windows, Terminal on Mac or Linux). Not on this server, and <strong>not in the Claude chat</strong>: the key would stay in the chat history.</li>
+        <li>Paste the command there and press Enter.</li>
+        <li>Run <code>claude mcp list</code>. It should show <code>dockliner</code> as connected.</li>
+        <li>Start a new Claude Code session and ask, for example, "show my DockLiner projects".</li>
+      </ol>
       <pre id="mcpCmd" style="white-space:pre-wrap;word-break:break-all;margin:10px 0;"></pre>
-      <button type="button" class="btn btn-secondary btn-sm" onclick="navigator.clipboard ? navigator.clipboard.writeText(document.getElementById('mcpCmd').textContent).then(()=>showToast('Copied')) : showToast('Select the text and copy it','error')">Copy</button>
+      <button type="button" class="btn btn-secondary btn-sm" onclick="navigator.clipboard ? navigator.clipboard.writeText(document.getElementById('mcpCmd').textContent).then(()=>showToast('Copied')) : showToast('Select the text and copy it','error')">Copy command</button>
     </div>
+    <style>.mcp-steps{margin:10px 0;padding-left:20px;font-size:13px;line-height:1.6;color:var(--ink)}</style>
     <div id="mcpKeys" style="margin-top:16px;overflow-x:auto;"></div>
   </div>
 </div>

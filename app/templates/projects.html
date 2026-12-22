@@ -7,64 +7,8 @@
 </div>
 <p class="section-subtitle">Manage your deployments.</p>
 
-<div class="card projects-list-card" id="projectsLive" data-live>
-  {% if projects %}
-  <table class="table projects-table">
-    <thead>
-          <tr><th>Name</th><th>Repo</th><th>Branch</th><th>Status</th><th>Actions</th></tr>
-        </thead>
-    <tbody>
-    {% for p in projects %}
-      <tr class="project-row" data-pid="{{ p.id }}">
-        <td data-label="Name"><strong>{{ p.name }}</strong><br><span class="tag">{{ p.labels or 'no-label' }}</span></td>
-        <td data-label="Repo">{{ p.github_repo_url or '-' }}</td>
-        <td data-label="Branch">{{ p.branch or 'default' }}</td>
-        <td data-label="Status">
-          <span class="status-pill status-{{ p.status }}">{{ p.status }}</span>
-          <span class="status-pill status-{{ p.build_status }}">{{ p.build_status }}</span>
-        </td>
-        <td data-label="Actions" class="row-actions">
-          <a class="btn btn-primary btn-xs" href="/projects/{{ p.id }}">Manage</a>
-          <button class="btn btn-secondary btn-xs" data-update-pid="{{ p.id }}" onclick='quickUpdate(this, {{ p.id }}, {{ p.name | tojson }})' {% if p.locked %}disabled data-locked title="Locked"{% else %}title="Pull latest source, rebuild and restart"{% endif %}><span class="material-symbols-outlined" style="font-size:15px">sync</span><span>Update</span></button>
-          <button class="btn btn-danger btn-xs" onclick='deleteProject({{ p.id }}, {{ p.name | tojson }})'>Delete</button>
-        </td>
-      </tr>
-    {% endfor %}
-    </tbody>
-  </table>
-
-  <div class="project-cards">
-    {% for p in projects %}
-    <div class="project-card" data-pid="{{ p.id }}">
-      <div class="project-card-header">
-        <div class="project-card-name">
-          <span class="label">NAME</span>
-          <span class="value name">{{ p.name }}</span>
-        </div>
-        <span class="project-card-badge">{{ p.labels or 'no-label' }}</span>
-      </div>
-      <div class="project-card-row">
-        <span class="label">REPO</span>
-        <span class="value repo" title="{{ p.github_repo_url or '' }}">{{ p.github_repo_url or '-' }}</span>
-      </div>
-      <div class="project-card-row">
-        <span class="label">BRANCH</span>
-        <span class="value">{{ p.branch or 'default' }}</span>
-      </div>
-      <div class="project-card-row">
-        <span class="label">STATUS</span>
-        <span class="status-pill status-{{ p.status }}">{{ p.status }}</span>
-        <span class="status-pill status-{{ p.build_status }}">{{ p.build_status }}</span>
-      </div>
-      <div class="project-card-actions">
-        <a class="btn btn-primary" href="/projects/{{ p.id }}">Manage</a>
-        <button class="btn btn-secondary" data-update-pid="{{ p.id }}" onclick='quickUpdate(this, {{ p.id }}, {{ p.name | tojson }})' {% if p.locked %}disabled data-locked{% endif %}><span class="material-symbols-outlined" style="font-size:18px">sync</span><span>Update</span></button>
-        <button class="btn btn-danger btn-icon-only" onclick='deleteProject({{ p.id }}, {{ p.name | tojson }})' aria-label="Delete {{ p.name }}"><span class="material-symbols-outlined" style="font-size:18px">delete</span></button>
-      </div>
-    </div>
-    {% endfor %}
-  </div>
-  {% else %}
+<div class="card projects-list-card" id="projectList"></div>
+<template id="noProjects">
   <div style="text-align:center;padding:48px 20px;">
     <svg width="56" height="56" viewBox="0 0 24 24" fill="none" stroke="var(--muted)" stroke-width="1.5" style="opacity:.6;margin-bottom:12px;">
       <rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8m-4-4v4"/><circle cx="17" cy="6.5" r=".8" fill="currentColor"/><circle cx="14" cy="6.5" r=".8" fill="currentColor"/>
@@ -72,8 +16,7 @@
     <p style="color:var(--muted);margin:0 0 18px;font-size:14px;">No projects yet.</p>
     <a class="btn btn-primary has-icon" href="/projects/add" style="text-decoration:none;display:inline-flex;"><svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg> Add Project</a>
   </div>
-  {% endif %}
-</div>
+</template>
 
 <style>
 .row-actions{white-space:nowrap}
@@ -94,7 +37,52 @@ function markUpdating(){
     else b.disabled = b.hasAttribute('data-locked');
   });
 }
-document.addEventListener('dl:refreshed', markUpdating);
+
+const projectList = document.getElementById('projectList');
+projectList.innerHTML = skeleton(3);
+let fresh = false;  // true once the states come from Docker
+function drawProjects(items){
+  if(!items.length){ projectList.innerHTML = document.getElementById('noProjects').innerHTML; return; }
+  const h = escapeHtml;
+  const pills = p => `<span class="status-pill status-${h(p.status)}">${h(p.status)}</span> <span class="status-pill status-${h(p.build_status)}">${h(p.build_status)}</span>`;
+  const update = (p, cls, size) => `<button class="btn btn-secondary ${cls}" data-update-pid="${p.id}" data-name="${h(p.name)}" ${p.locked ? 'disabled data-locked title="Locked"' : 'title="Pull latest source, rebuild and restart"'}><span class="material-symbols-outlined" style="font-size:${size}px">sync</span><span>Update</span></button>`;
+  projectList.innerHTML = `<table class="table projects-table">
+    <thead><tr><th>Name</th><th>Repo</th><th>Branch</th><th>Status</th><th>Actions</th></tr></thead>
+    <tbody>${items.map(p => `<tr class="project-row" data-pid="${p.id}">
+      <td data-label="Name"><strong>${h(p.name)}</strong><br><span class="tag">${h(p.labels || 'no-label')}</span></td>
+      <td data-label="Repo">${h(p.repo || '-')}</td>
+      <td data-label="Branch">${h(p.branch || 'default')}</td>
+      <td data-label="Status">${pills(p)}</td>
+      <td data-label="Actions" class="row-actions">
+        <a class="btn btn-primary btn-xs" href="/projects/${p.id}">Manage</a>
+        ${update(p, 'btn-xs', 15)}
+        <button class="btn btn-danger btn-xs" data-delete-pid="${p.id}" data-name="${h(p.name)}">Delete</button>
+      </td></tr>`).join('')}</tbody></table>
+  <div class="project-cards">${items.map(p => `<div class="project-card" data-pid="${p.id}">
+    <div class="project-card-header">
+      <div class="project-card-name"><span class="label">NAME</span><span class="value name">${h(p.name)}</span></div>
+      <span class="project-card-badge">${h(p.labels || 'no-label')}</span>
+    </div>
+    <div class="project-card-row"><span class="label">REPO</span><span class="value repo" title="${h(p.repo)}">${h(p.repo || '-')}</span></div>
+    <div class="project-card-row"><span class="label">BRANCH</span><span class="value">${h(p.branch || 'default')}</span></div>
+    <div class="project-card-row"><span class="label">STATUS</span>${pills(p)}</div>
+    <div class="project-card-actions">
+      <a class="btn btn-primary" href="/projects/${p.id}">Manage</a>
+      ${update(p, '', 18)}
+      <button class="btn btn-danger btn-icon-only" data-delete-pid="${p.id}" data-name="${h(p.name)}" aria-label="Delete ${h(p.name)}"><span class="material-symbols-outlined" style="font-size:18px">delete</span></button>
+    </div></div>`).join('')}</div>`;
+  markUpdating();
+}
+projectList.addEventListener('click', e => {
+  const b = e.target.closest('button[data-name]');
+  if(!b) return;
+  if(b.dataset.updatePid) quickUpdate(b, Number(b.dataset.updatePid), b.dataset.name);
+  else deleteProject(Number(b.dataset.deletePid), b.dataset.name);
+});
+const loadProjects = liveData('/api/overview/projects', d => { fresh = true; drawProjects(d.projects); }, projectList);
+// First visit: show the saved states until Docker has answered.
+if(!fresh) fetch('/api/overview/projects?live=false', {cache:'no-store'}).then(r => r.ok && !r.redirected ? r.json() : null)
+  .then(d => { if(d && !fresh) drawProjects(d.projects); }).catch(() => {});
 
 async function quickUpdate(btn, id, name){
   if(updating.has(id)) return;
@@ -111,7 +99,7 @@ async function quickUpdate(btn, id, name){
     else showToast(name + ': update failed. Open the project to see the log.', 'error');
   } finally {
     updating.delete(id);
-    await softRefresh();
+    await loadProjects();
     markUpdating();
   }
 }
@@ -124,7 +112,7 @@ function deleteProject(id, name){
     if(r.ok){
       showToast('Project deleted', 'success');
       document.querySelectorAll('[data-pid="'+id+'"]').forEach(el => el.remove());
-      softRefresh();
+      loadProjects();
       loadDeleted();
     } else {
       showToast('Delete failed: '+(d.detail||r.statusText), 'error');
@@ -162,7 +150,7 @@ function purgeDeleted(btn){
 loadDeleted();
 
 // Keep status pills current without reloading.
-autoRefresh(15000, () => softRefresh());
+autoRefresh(15000, () => loadProjects.idle());
 </script>
 
 <section id="deletedProjects" hidden>
@@ -177,7 +165,7 @@ autoRefresh(15000, () => softRefresh());
 <div id="deletedList"></div>
 </section>
 
-{% if orphan_projects %}
+<section id="orphanFolders" hidden>
 <style>
 .orphan-card{padding:12px 14px;border:1px solid var(--hairline);border-radius:var(--radius-md);background:var(--surface-card);margin-bottom:10px;display:flex;align-items:center;gap:12px}
 .orphan-card .name{font-weight:600;font-size:14px;color:var(--ink);flex:1}
@@ -195,18 +183,16 @@ autoRefresh(15000, () => softRefresh());
   <button class="btn btn-danger btn-sm" onclick="deleteSelectedOrphans()">Delete selected</button>
 </div>
 
-{% for o in orphan_projects %}
-<div class="orphan-card">
-  <input type="checkbox" class="orphan-chk" data-name="{{ o.name }}" data-type="{{ o.type }}">
-  <div style="flex:1;min-width:0;">
-    <div class="name">{{ o.name }}</div>
-    <div class="path">{{ o.path }}</div>
-  </div>
-  <div class="size">{{ o.size }}</div>
-</div>
-{% endfor %}
+<div id="orphanList"></div>
 
 <script>
+liveData('/api/overview/folders', d => {
+  document.getElementById('orphanFolders').hidden = !d.folders.length;
+  document.getElementById('orphanList').innerHTML = d.folders.map(o => `<label class="orphan-card">
+    <input type="checkbox" class="orphan-chk" data-name="${escapeHtml(o.name)}" data-type="${escapeHtml(o.type)}">
+    <span style="flex:1;min-width:0;"><span class="name" style="display:block">${escapeHtml(o.name)}</span><span class="path" style="overflow-wrap:anywhere">${escapeHtml(o.path)}</span></span>
+    <span class="size">${escapeHtml(o.size)}</span></label>`).join('');
+});
 function selectAllOrphans(v){
   document.querySelectorAll('.orphan-chk').forEach(c => c.checked = v);
 }
@@ -224,5 +210,5 @@ async function deleteSelectedOrphans(){
   });
 }
 </script>
-{% endif %}
+</section>
 {% endblock %}

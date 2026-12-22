@@ -2185,9 +2185,12 @@ class LogsQuery(BaseModel):
     limit_days: int = 30
 
 @router.get("/logs")
-def list_logs(source: Optional[str] = None, limit_days: int = 30, limit: int = 500, user: str = Depends(require_auth)):
-    groups = LogService.grouped_by_day(limit_days=limit_days, source=source, limit=max(1, min(limit, 5000)))
-    return {"groups": groups}
+def list_logs(source: Optional[str] = None, limit_days: int = 30, limit: int = 500, before: Optional[int] = None, user: str = Depends(require_auth)):
+    """`next` is the `before` of the following (older) part, or null at the end."""
+    limit = max(1, min(limit, 5000))
+    groups = LogService.grouped_by_day(limit_days=limit_days, source=source, limit=limit, before=before)
+    ids = [log["id"] for logs in groups.values() for log in logs]
+    return {"groups": groups, "next": min(ids) if len(ids) == limit else None}
 
 @router.delete("/logs")
 def clear_logs(db: Session = Depends(get_db), user: str = Depends(require_auth)):
