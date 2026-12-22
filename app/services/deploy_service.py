@@ -684,13 +684,9 @@ class DeployService:
             if problem:
                 log_status("error", f"[DEPLOY] {problem}")
                 return
-            log_status("success", "[DEPLOY] done")
             from app.services.project_status_service import ProjectStatusService
-            db = SessionLocal()
-            try:
-                ProjectStatusService.record_deployed_fingerprint(db, project)
-            finally:
-                db.close()
+            ProjectStatusService.record_deployed(project)
+            log_status("success", "[DEPLOY] done")
         except Exception as e:
             log_status("error", f"[DEPLOY] unhandled exception: {type(e).__name__}: {e}")
 
@@ -917,13 +913,7 @@ class DeployService:
                 return
 
             from app.services.project_status_service import ProjectStatusService
-            db = SessionLocal()
-            try:
-                ProjectStatusService.record_deployed_fingerprint(db, project)
-            except Exception:
-                pass
-            finally:
-                db.close()
+            ProjectStatusService.record_deployed(project)
             DeployService.remember_deployed(project)
             log_status("success", "[UPDATE] done, running the latest version")
         except Exception as e:
@@ -995,6 +985,8 @@ class DeployService:
         logs = []
         try:
             logs = DeployService.quick_deploy(project, token)
+            from app.services.project_status_service import ProjectStatusService
+            ProjectStatusService.record_deployed(project)
             dep.status = "success"
         except Exception as e:
             dep.status = "error"

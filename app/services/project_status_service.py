@@ -1,6 +1,4 @@
 import datetime
-import hashlib
-import os
 from pathlib import Path
 from typing import Dict, Any, Optional
 
@@ -12,40 +10,38 @@ class ProjectStatusService:
     """Single source of truth for project/container/build status."""
 
     @staticmethod
-    def project_fingerprint(project) -> tuple[str, int]:
-        """Return (hash, size_bytes) for all files under the project deploy path.
-        Uses relative path, size and mtime so any change is detected quickly."""
-        root = Path(str(project.deploy_path)).resolve()
-        total_size = 0
-        entries = []
-        if root.exists():
-            for p in root.rglob("*"):
-                try:
-                    if p.is_file():
-                        rel = p.relative_to(root).as_posix()
-                        st = p.stat()
-                        entries.append((rel, st.st_size, int(st.st_mtime)))
-                        total_size += st.st_size
-                except (OSError, ValueError):
-                    continue
-        entries.sort()
-        digest = hashlib.sha256(str(entries).encode("utf-8")).hexdigest()[:32]
-        return digest, total_size
+    def record_deployed(project) -> None:
+        """Save when the project was deployed. Written by id: the project a background thread
+        holds belongs to no session, so changes made to it are never saved."""
+        from app.core.db import SessionLocal
+        from app.models.project import Project
+        db = SessionLocal()
+        try:
+            db.query(Project).filter(Project.id == project.id).update({"last_deployed": datetime.datetime.utcnow()})
+            db.commit()
+        except Exception:  # the app is up; a missing date must not turn that into a failed deploy
+            db.rollback()
+        finally:
+            db.close()
 
     @staticmethod
-    def record_deployed_fingerprint(db, project) -> Dict[str, Any]:
-        h, size = ProjectStatusService.project_fingerprint(project)
-        project.deployed_hash = h
-        project.deployed_size = size
-        db.commit()
-        return {"hash": h, "size": size}
+    def last_deployed(db, project) -> Optional[datetime.datetime]:
+        """Projects last deployed before the date was saved: take it from the operation log."""
+        if project.last_deployed:
+            return project.last_deployed
+        from app.models.project import OperationLog
+        row = (db.query(OperationLog.created_at)
+               .filter(OperationLog.project_id == project.id, OperationLog.status == "success",
+                       OperationLog.line.in_(("[DEPLOY] done", "[UPDATE] done, running the latest version")))
+               .order_by(OperationLog.id.desc()).first())
+        return row[0] if row else None
 
     @staticmethod
     def files_changed_since_deploy(project) -> bool:
-        if not project.deployed_hash:
-            return False
-        h, size = ProjectStatusService.project_fingerprint(project)
-        return h != project.deployed_hash or size != (project.deployed_size or 0)
+        """The same check a deploy uses, so files the running app writes don't count."""
+        from app.services.deploy_service import DeployService
+        deployed = DeployService._deployed_inputs(project)
+        return deployed is not None and deployed != DeployService.inputs_fingerprint(project)
 
     @staticmethod
     def _project_name_from_path(deploy_path: str) -> str:

@@ -339,16 +339,17 @@ def server_status(db, a: Args) -> Any:
     }
 
 
-def _summary(p: Project) -> Dict[str, Any]:
+def _summary(db, p: Project) -> Dict[str, Any]:
+    deployed = ProjectStatusService.last_deployed(db, p)
     return {
         "id": p.id, "name": p.name, "status": p.status, "build_status": p.build_status,
         "source_type": p.source_type, "repo": _repo_url(p.github_repo_url), "ref": p.branch or p.release_tag,
-        "locked": bool(p.locked), "last_deployed": p.last_deployed.isoformat() if p.last_deployed else None,
+        "locked": bool(p.locked), "last_deployed": deployed.isoformat() if deployed else None,
     }
 
 
 def list_projects(db, a: Args) -> Any:
-    return [_summary(p) for p in db.query(Project).order_by(Project.name).all()]
+    return [_summary(db, p) for p in db.query(Project).order_by(Project.name).all()]
 
 
 def get_project(db, a: ProjectArg) -> Any:
@@ -357,7 +358,7 @@ def get_project(db, a: ProjectArg) -> Any:
         ProjectStatusService.sync_status(db, p, commit=True)
     except Exception:
         db.rollback()
-    out = _summary(p)
+    out = _summary(db, p)
     out.update(mode=p.command_mode or p.deploy_method, compose_file=p.compose_file)
     rows = (db.query(OperationLog.op_key, OperationLog.op_type, OperationLog.status, OperationLog.created_at)
             .filter(OperationLog.project_id == p.id, OperationLog.status.in_(["success", "error"]), OperationLog.op_key.isnot(None))

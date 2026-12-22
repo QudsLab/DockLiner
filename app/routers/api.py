@@ -254,8 +254,9 @@ def build_stream(pid: int, db: Session = Depends(get_db), user: str = Depends(re
     if not tok:
         tok = db.query(AccessToken).first()
     op_key = str(uuid.uuid4())[:8]
+    copy = DeployService._own_copy(p)
     _claim_or_409(pid, "A build")
-    thread = threading.Thread(target=run_claimed, args=(pid, DeployService.build_stream, p, op_key, tok.token if tok else None), daemon=True)
+    thread = threading.Thread(target=run_claimed, args=(pid, DeployService.build_stream, copy, op_key, tok.token if tok else None), daemon=True)
     thread.start()
     return {'op_key': op_key, 'op_type': 'build'}
 
@@ -272,8 +273,9 @@ def deploy_stream(pid: int, db: Session = Depends(get_db), user: str = Depends(r
     if not tok:
         tok = db.query(AccessToken).first()
     op_key = str(uuid.uuid4())[:8]
+    copy = DeployService._own_copy(p)
     _claim_or_409(pid, "A deploy")
-    thread = threading.Thread(target=run_claimed, args=(pid, DeployService.quick_deploy_stream, p, op_key, tok.token if tok else None), daemon=True)
+    thread = threading.Thread(target=run_claimed, args=(pid, DeployService.quick_deploy_stream, copy, op_key, tok.token if tok else None), daemon=True)
     thread.start()
     return {'op_key': op_key, 'op_type': 'deploy'}
 

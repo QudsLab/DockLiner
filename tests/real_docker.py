@@ -6,6 +6,7 @@ Run from a throwaway copy of the repository (it creates projects/ and a database
 import os
 import subprocess
 import sys
+import time
 import uuid
 from pathlib import Path
 
@@ -14,7 +15,10 @@ import app.main  # noqa: E402,F401  (creates the database)
 from app.core.db import SessionLocal  # noqa: E402
 from app.models.project import OperationLog, Project  # noqa: E402
 from app.services import backup_service as B  # noqa: E402
-from app.services.deploy_service import DeployService  # noqa: E402
+from app.routers import api  # noqa: E402
+from app.services.deploy_service import DeployService, claim_project, release_project  # noqa: E402
+from app.services.dockliner_service import DockLinerService  # noqa: E402
+from app.services.project_status_service import ProjectStatusService  # noqa: E402
 
 B.WATCH_LIMIT = 25
 failed = []
@@ -39,6 +43,32 @@ def run(fn, project, *args, **kw):
     rows = db.query(OperationLog).filter(OperationLog.op_key == key).order_by(OperationLog.id).all()
     db.close()
     return rows[-1].status, "\n".join(r.line or "" for r in rows)
+
+
+def wait(key):
+    end = time.monotonic() + 180
+    while True:
+        db = SessionLocal()
+        rows = db.query(OperationLog).filter(OperationLog.op_key == key).order_by(OperationLog.id).all()
+        db.close()
+        if (rows and rows[-1].status != "running" and not is_claimed()) or time.monotonic() > end:
+            return rows[-1].status if rows else "none", "\n".join(r.line or "" for r in rows)
+        time.sleep(1)
+
+
+def is_claimed():
+    if claim_project(p.id, "A test"):
+        return True
+    release_project(p.id)
+    return False
+
+
+def saved(column):
+    db = SessionLocal()
+    try:
+        return getattr(db.get(Project, p.id), column)
+    finally:
+        db.close()
 
 
 NAME = "rd" + uuid.uuid4().hex[:6]
@@ -82,6 +112,19 @@ try:
     source("1", START)
     s, log = run(DeployService.update_stream, p, None, True)
     ok("first deploy", s == "success", log)
+    ok("deploy time is saved", saved("last_deployed"))
+    ok("no change since the deploy", not ProjectStatusService.files_changed_since_deploy(p))
+    s, log = run(DockLinerService.compose_up_stream, p, p.compose_file, down_first=True)
+    ok("restart ends with success", s == "success", log)
+
+    # as the pages start it: the request's session is closed while the thread still runs
+    for start, what in ((api.build_stream, "build"), (api.deploy_stream, "deploy")):
+        web = SessionLocal()
+        key = start(p.id, db=web, user="test")["op_key"]
+        web.commit()  # expires the project, as writing an audit log entry does
+        web.close()
+        s, log = wait(key)
+        ok(f"{what} from the page", s == "success", log)
     # a database folder as postgres makes it: other owner, private mode; also a link, an empty folder and an odd name
     inside("mkdir -p /data/pg/empty '/data/pg/a b'; echo users > /data/pg/table; ln -s table /data/pg/link; rm /data/from-image;"
            "chown -R 999:998 /data; chmod 700 /data/pg; chmod 1777 /data; chmod 640 /data/pg/table; echo up > /files/upload; echo hidden > /anon/x")
