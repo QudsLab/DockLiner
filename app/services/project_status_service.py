@@ -32,7 +32,8 @@ class ProjectStatusService:
         from app.models.project import OperationLog
         row = (db.query(OperationLog.created_at)
                .filter(OperationLog.project_id == project.id, OperationLog.status == "success",
-                       OperationLog.line.in_(("[DEPLOY] done", "[UPDATE] done, running the latest version")))
+                       OperationLog.op_type.in_(("deploy", "update")),
+                       OperationLog.line.notlike("%already up to date%"), OperationLog.line.notlike("%not deployed%"))
                .order_by(OperationLog.id.desc()).first())
         return row[0] if row else None
 

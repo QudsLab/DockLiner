@@ -14,7 +14,7 @@ sys.path.insert(0, os.getcwd())
 import app.main  # noqa: E402,F401  (creates the database)
 from app.core.db import SessionLocal  # noqa: E402
 from app.models.project import OperationLog, Project  # noqa: E402
-from app.services import backup_service as B  # noqa: E402
+from app.services import backup_service as B, mcp_tools  # noqa: E402
 from app.routers import api  # noqa: E402
 from app.services.deploy_service import DeployService, claim_project, release_project  # noqa: E402
 from app.services.dockliner_service import DockLinerService  # noqa: E402
@@ -113,6 +113,11 @@ try:
     s, log = run(DeployService.update_stream, p, None, True)
     ok("first deploy", s == "success", log)
     ok("deploy time is saved", saved("last_deployed"))
+    db.query(Project).filter(Project.id == p.id).update({"last_deployed": None, "status": "idle"})
+    db.commit()
+    listed = lambda name: next(x for x in mcp_tools.list_projects(db, None) if x["name"] == name)
+    ok("older deploys take the time from the log", listed(NAME)["last_deployed"], listed(NAME))
+    ok("the project list shows the real status", listed(NAME)["status"] == "running", listed(NAME))
     ok("no change since the deploy", not ProjectStatusService.files_changed_since_deploy(p))
     s, log = run(DockLinerService.compose_up_stream, p, p.compose_file, down_first=True)
     ok("restart ends with success", s == "success", log)
@@ -164,6 +169,15 @@ try:
 
     ok("nothing left paused", not sh("docker", "ps", "-q", "--filter", "status=paused"))
     ok("no helper containers", not sh("docker", "ps", "-a", "-q", "--filter", "label=dockliner.helper=1"))
+
+    fresh = Project(name=NAME + "-new", deploy_path=f"projects/{NAME}-new", source_type="local", source_path=str(SRC.resolve()))
+    db.add(fresh)
+    db.commit()
+    db.refresh(fresh)
+    db.expunge(fresh)
+    s, log = run(mcp_tools._first_deploy, fresh, None, None, False)
+    ok("created without a deploy is not built", s == "success" and listed(NAME + "-new")["build_status"] == "not_built"
+       and not listed(NAME + "-new")["last_deployed"], log)
 
     # one Dockerfile, no compose file: the volume the image declares must follow the new container
     single = Project(name=NAME + "-one", deploy_path=f"projects/{NAME}-one", source_type="local", source_path=str(SRC.resolve()),

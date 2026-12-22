@@ -349,7 +349,14 @@ def _summary(db, p: Project) -> Dict[str, Any]:
 
 
 def list_projects(db, a: Args) -> Any:
-    return [_summary(db, p) for p in db.query(Project).order_by(Project.name).all()]
+    projects = db.query(Project).order_by(Project.name).all()
+    try:
+        for p in projects:
+            ProjectStatusService.sync_status(db, p, commit=False)
+        db.commit()
+    except Exception:
+        db.rollback()
+    return [_summary(db, p) for p in projects]
 
 
 def get_project(db, a: ProjectArg) -> Any:
@@ -588,7 +595,7 @@ def _dockerfile_compose(folder: Path, host_port: Optional[int], container_port: 
 
 def _first_deploy(p: Project, op_key: str, token: Optional[str], compose_file: Optional[str], start: bool,
                   host_port: Optional[int] = None, container_port: Optional[int] = None) -> None:
-    log_line, log_status = DeployService._make_logger(p.id, "deploy", op_key)
+    log_line, log_status = DeployService._make_logger(p.id, "deploy" if start else "create", op_key)  # "deploy" counts as a build
     try:
         log_status("running", "[CREATE] fetching source...")
         DeployService.pull_latest(p, token, log_line)
