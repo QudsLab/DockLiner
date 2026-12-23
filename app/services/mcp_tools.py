@@ -26,6 +26,7 @@ from app.core.config import is_port_free, settings
 from app.core.db import PENDING_MIGRATION_OPS, SessionLocal
 from app.models.project import AccessToken, OperationLog, Project
 from app.services import backup_service as backups
+from app.services import jobs
 from app.services.deploy_service import DeployService, claim_project, release_project, run_claimed
 from app.services.dockliner_service import DockLinerService
 from app.services.file_scanner import scan_local_dir
@@ -59,6 +60,10 @@ class OperationArgs(ProjectArg):
     op_key: str = Field(max_length=64, description="op_key returned by deploy, start, stop, restart or create_project")
     after_id: int = Field(0, ge=0, description="Return only lines after this id (last_id of the previous call)")
     wait_seconds: int = Field(0, ge=0, le=20, description="Wait up to this long for the operation to finish")
+
+
+class StopArgs(ProjectArg):
+    op_key: str = Field(max_length=64, description="op_key of the running operation")
 
 
 class PathArgs(ProjectArg):
@@ -308,9 +313,9 @@ def _text(target: Path) -> str:
 def _start(p: Project, what: str, fn: Callable, *args, **kwargs) -> Dict[str, Any]:
     """Run fn(project copy, op_key, ...) in the background, one operation per project."""
     pid, op_key = p.id, uuid.uuid4().hex[:12]
-    busy = claim_project(pid, what)
+    busy = claim_project(pid, what, op_key=op_key)
     if busy:
-        raise ToolError(f"{busy} is already running for this project; wait for it to finish")
+        raise ToolError(f"{busy} is already running for this project; wait for it to finish, or stop it with stop_operation")
     try:
         copy = DeployService._own_copy(p)
 
@@ -368,7 +373,7 @@ def get_project(db, a: ProjectArg) -> Any:
     out = _summary(db, p)
     out.update(mode=p.command_mode or p.deploy_method, compose_file=p.compose_file)
     rows = (db.query(OperationLog.op_key, OperationLog.op_type, OperationLog.status, OperationLog.created_at)
-            .filter(OperationLog.project_id == p.id, OperationLog.status.in_(["success", "error"]), OperationLog.op_key.isnot(None))
+            .filter(OperationLog.project_id == p.id, OperationLog.status.in_(jobs.FINAL), OperationLog.op_key.isnot(None))
             .order_by(OperationLog.id.desc()).limit(5).all())
     out["recent_operations"] = [{"op_key": r[0], "type": r[1], "status": r[2], "at": r[3].isoformat() if r[3] else None} for r in rows]
     return out
@@ -384,7 +389,7 @@ def get_operation(db, a: OperationArgs) -> Any:
     q = lambda: db.query(OperationLog).filter(OperationLog.project_id == pid, OperationLog.op_key == a.op_key)
     deadline = time.monotonic() + a.wait_seconds
     while True:
-        final = q().filter(OperationLog.status.in_(["success", "error"])).order_by(OperationLog.id.desc()).first()
+        final = q().filter(OperationLog.status.in_(jobs.FINAL)).order_by(OperationLog.id.desc()).first()
         if final or time.monotonic() >= deadline:
             break
         db.rollback()  # end the read transaction, or some databases keep showing the old snapshot
@@ -395,6 +400,14 @@ def get_operation(db, a: OperationArgs) -> Any:
         "lines": [(r.line or "")[:2000] for r in rows],
         "last_id": rows[-1].id if rows else a.after_id, "more": len(rows) == 500,
     }
+
+
+def stop_operation(db, a: StopArgs) -> Any:
+    job = jobs.get(_find(db, a.project).id)
+    if not job or job.op_key != a.op_key:
+        raise ToolError("This operation is not running")
+    job.stop("an MCP client")
+    return {"stopping": True, "effect": job.public()["effect"], "next": "Call get_operation with this op_key until its status is stopped, success or error"}
 
 
 def list_versions(db, a: ProjectArg) -> Any:
@@ -851,6 +864,7 @@ TOOLS: Dict[str, Tuple[str, Any, Callable, str, bool, bool]] = {
     "start": ("deploy", ProjectArg, _lifecycle("A start", "compose_up_stream"), "Start a compose project.", False, False),
     "stop": ("deploy", ProjectArg, _lifecycle("A stop", "compose_down_stream"), "Stop a compose project (volumes are kept).", False, True),
     "restart": ("deploy", ProjectArg, _lifecycle("A restart", "compose_up_stream", down_first=True), "Stop and start a compose project.", False, True),
+    "stop_operation": ("deploy", StopArgs, stop_operation, "Stop a running build, deploy, start, restart, backup or restore. A deploy that was already replacing the app puts the previous version back. Ask the user first.", False, True),
     "list_github_repos": ("deploy", ReposArgs, list_github_repos, "Repositories, private ones included, that the GitHub tokens saved in DockLiner can read.", True, False),
     "create_project": ("deploy", CreateArgs, create_project, "Add a GitHub repository as a project and deploy it. DockLiner uses its own saved GitHub token. A repository with only a Dockerfile gets a compose file that publishes its port. Afterwards call get_operation, then check_app.", False, False),
     "check_app": ("deploy", CheckArgs, check_app, "Test a deployed project: container state and a real HTTP request to its published ports. If not ok, read project_logs.", True, False),

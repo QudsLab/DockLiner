@@ -6,6 +6,7 @@ Run from a throwaway copy of the repository (it creates projects/ and a database
 import os
 import subprocess
 import sys
+import threading
 import time
 import uuid
 from pathlib import Path
@@ -14,9 +15,9 @@ sys.path.insert(0, os.getcwd())
 import app.main  # noqa: E402,F401  (creates the database)
 from app.core.db import SessionLocal  # noqa: E402
 from app.models.project import OperationLog, Project  # noqa: E402
-from app.services import backup_service as B, mcp_tools  # noqa: E402
+from app.services import backup_service as B, jobs, mcp_tools  # noqa: E402
 from app.routers import api  # noqa: E402
-from app.services.deploy_service import DeployService, claim_project, release_project  # noqa: E402
+from app.services.deploy_service import DeployService, claim_project, release_project, run_claimed  # noqa: E402
 from app.services.dockliner_service import DockLinerService  # noqa: E402
 from app.services.project_status_service import ProjectStatusService  # noqa: E402
 
@@ -142,6 +143,40 @@ try:
     ok("second deploy with backup", s == "success" and "saved" in log, log)
     ok("version 2", inside("cat /version") == "2")
     ok("data kept by a deploy", inside(LIST) == before and inside("cat /anon/x /files/upload") == "hidden\nup", inside(LIST))
+
+    def stopped(until, fn, *args):
+        """Run fn as a job and stop it once a line with `until` is in its log."""
+        key = uuid.uuid4().hex[:8]
+        claim_project(p.id, "A test")
+        threading.Thread(target=run_claimed, args=(p.id, fn, p, key, *args), daemon=True).start()
+        end = time.monotonic() + 90
+        while time.monotonic() < end:
+            s2 = SessionLocal()
+            lines = [r.line or "" for r in s2.query(OperationLog).filter(OperationLog.op_key == key)]
+            s2.close()
+            if any(until in x for x in lines):
+                break
+            time.sleep(0.2)
+        time.sleep(1)
+        begun = time.monotonic()
+        jobs.find(key).stop("the test")
+        return (*wait(key), time.monotonic() - begun)
+
+    source("9", START)
+    (SRC / "Dockerfile").write_text((SRC / "Dockerfile").read_text() + "RUN echo slow-step && sleep 300\n")
+    s, log, took = stopped("sleep 300", DeployService.update_stream, None, True)
+    ok("a build can be stopped", s == "stopped" and took < 30, f"{took}s\n{log}")
+    ok("the app runs on after a stopped build", inside("cat /version") == "2" and inside(LIST) == before)
+    source("9", START)
+    s, log, took = stopped("watching the containers", DeployService.update_stream, None, True)
+    ok("a deploy stopped while replacing goes back", s == "stopped" and inside("cat /version") == "2", f"{took}s\n{log}")
+    ok("data after a stopped deploy", inside(LIST) == before and inside("cat /anon/x") == "hidden", inside(LIST))
+    inside("dd if=/dev/zero of=/data/big bs=1M count=600 2>/dev/null")
+    made = len(B.list_backups(p.id))
+    s, log, took = stopped("saving the project folder", B.operation, "backup", "stopped")
+    ok("a backup can be stopped", s == "stopped" and len(B.list_backups(p.id)) == made, f"{took}s\n{log}")
+    ok("the app is not left paused", not sh("docker", "ps", "-q", "--filter", "status=paused", "--filter", f"name={NAME}"))
+    inside("rm /data/big")
 
     source("3", "echo boom; exit 1")
     s, log = run(DeployService.update_stream, p, None, True)

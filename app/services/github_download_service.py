@@ -8,6 +8,7 @@ import hashlib
 import shutil
 from app.core.config import settings
 from app.models.project import Download
+from app.services import jobs
 from app.services.file_scanner import scan_downloaded_repo
 
 class GitHubDownloadService:
@@ -41,12 +42,25 @@ class GitHubDownloadService:
 
     @staticmethod
     def start_download(dl: Download, token: str, progress_callback=None, db=None) -> None:
+        try:
+            GitHubDownloadService._fetch(dl, token, progress_callback, db)
+        except jobs.Stopped:
+            for left in (dl._base, dl._base.with_suffix(".zip")):
+                shutil.rmtree(left, ignore_errors=True) if left.is_dir() else left.unlink(missing_ok=True)
+            dl.status, dl.error_message, dl.updated_at = "error", "Stopped", datetime.utcnow()
+            if db:
+                db.commit()
+            raise
+
+    @staticmethod
+    def _fetch(dl: Download, token: str, progress_callback=None, db=None) -> None:
         dl.status = "downloading"
         dl.updated_at = datetime.utcnow()
         if db:
             db.commit()
 
         base = GitHubDownloadService._base_dir(str(dl.owner), str(dl.repo), str(dl.ref))
+        dl._base = base
         zip_path = base.with_suffix(".zip")
         dl.download_path = str(zip_path)
 
@@ -68,6 +82,7 @@ class GitHubDownloadService:
             block_size = 64 * 1024
             with open(zip_path, "wb") as f:
                 while True:
+                    jobs.check()
                     chunk = resp.read(block_size)
                     if not chunk:
                         break
@@ -88,6 +103,7 @@ class GitHubDownloadService:
         if db:
             db.commit()
 
+        jobs.check()
         # Extract with tolerance for archive quirks (corrupt/mismatched members, etc.)
         try:
             with zipfile.ZipFile(zip_path, "r") as z:

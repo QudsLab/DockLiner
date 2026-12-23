@@ -325,12 +325,12 @@ html[data-theme="light"] .preset-preview[data-preset="slate"] .pp-accent { backg
 .code-block { background:var(--surface-dark-soft); color:var(--on-dark); padding:14px; border-radius:var(--radius-md); font-family:var(--font-mono); font-size:13px; line-height:1.55; border:1px solid var(--surface-dark-elevated); }
 
 /* Toast stack */
-.toast-stack { position:fixed; top:16px; right:16px; z-index:100; display:flex; flex-direction:column; gap:8px; }
+.toast-stack { position:fixed; top:72px; left:50%; transform:translateX(-50%); z-index:100; display:flex; flex-direction:column; align-items:center; gap:8px; width:max-content; max-width:calc(100vw - 32px); }
 .toast { padding:12px 16px; border-radius:var(--radius-md); font-size:13px; font-weight:500; color:var(--on-primary); background:var(--surface-dark); border:1px solid var(--surface-dark-elevated); box-shadow:0 4px 12px rgba(0,0,0,0.25); animation:toastIn .25s ease; }
 .toast.success { background:var(--success); color:#fff; border:none; }
 .toast.error { background:var(--error); color:#fff; border:none; }
 .toast.warn { background:var(--warning); color:#fff; border:none; }
-@keyframes toastIn { from { opacity:0; transform:translateX(20px); } to { opacity:1; transform:translateX(0); } }
+@keyframes toastIn { from { opacity:0; transform:translateY(-12px); } to { opacity:1; transform:translateY(0); } }
 
 /* Modal overlay */
 .modal { background:var(--surface-card); border:1px solid var(--hairline); border-radius:var(--radius-xl); width:90vw; max-width:900px; max-height:85vh; display:flex; flex-direction:column; overflow:hidden; }
@@ -354,12 +354,30 @@ html[data-theme="light"] .preset-preview[data-preset="slate"] .pp-accent { backg
 .env-row .btn-ghost { padding:4px; }
 /* ===== UX polish (no-flicker + mobile) ===== */
 .toast-stack { pointer-events:none; }
-.toast { pointer-events:auto; max-width:min(420px, calc(100vw - 32px)); }
+.toast { pointer-events:auto; display:flex; align-items:flex-start; gap:12px; min-width:min(320px, calc(100vw - 32px)); max-width:min(640px, calc(100vw - 32px)); font-size:14px; line-height:1.45; }
+.toast > span { flex:1; overflow-wrap:anywhere; max-height:40vh; overflow:auto; }
+.toast-close { flex:none; width:28px; height:28px; margin:-4px -8px -4px 0; border:0; border-radius:var(--radius-sm); background:transparent; color:inherit; font-size:22px; line-height:1; cursor:pointer; }
+.toast-close:hover { background:rgba(0,0,0,.2); }
+.toast-close:focus-visible { outline:2px solid currentColor; }
+#confirm-modal { z-index:90; }  /* may ask on top of another dialog */
+
+/* What is running now, with Stop */
+.jobs-bar { position:fixed; right:24px; bottom:24px; z-index:70; width:min(440px, calc(100vw - 32px)); max-height:40vh; overflow:auto; background:var(--surface-card); border:1px solid var(--primary); border-radius:var(--radius-lg); box-shadow:0 8px 28px rgba(0,0,0,.35); }
+.jobs-bar[hidden] { display:none; }
+.job-row { display:flex; align-items:center; gap:10px; padding:12px 14px; }
+.job-row + .job-row { border-top:1px solid var(--hairline); }
+.job-text { flex:1; min-width:0; }
+.job-text strong { display:block; font-size:13px; color:var(--ink); overflow-wrap:anywhere; }
+.job-text span { font-size:12px; color:var(--muted); }
+.job-dot { flex:none; width:9px; height:9px; border-radius:50%; background:var(--primary); animation:pulseDot 1s ease-in-out infinite; }
+.live-status.stopped, .status-tag.stopped, .status-pill.status-build_stopped { background:rgba(148,163,184,.15); color:var(--body); }
+.status-pill.status-build_stopped::before { background:var(--muted); }
 .toast.toast-out { opacity:0; transform:translateY(-6px); transition:opacity .2s, transform .2s; }
 @media (max-width:768px){
-  .toast-stack { top:auto; right:16px; left:16px; bottom:calc(80px + env(safe-area-inset-bottom)); align-items:center; }
-  .toast { width:100%; text-align:center; }
-  @keyframes toastIn { from { opacity:0; transform:translateY(12px); } to { opacity:1; transform:translateY(0); } }
+  .toast-stack { top:calc(60px + env(safe-area-inset-top)); width:calc(100vw - 32px); }
+  .toast { width:100%; }
+  .toast-close { width:40px; height:40px; margin:-10px -12px -10px 0; }
+  .jobs-bar { right:16px; bottom:calc(76px + env(safe-area-inset-bottom)); }
 }
 
 /* Busy buttons: spinner instead of a page reload */

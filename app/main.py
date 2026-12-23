@@ -35,6 +35,14 @@ def create_app() -> FastAPI:
         DownloadJanitor.start_background()
 
     @app.on_event("startup")
+    def _record_resources() -> None:
+        from app.services import resource_history
+        try:
+            resource_history.start()
+        except Exception as e:  # DockLiner works without it
+            print(f"Resource history is off: {e}")
+
+    @app.on_event("startup")
     def _recover_backups() -> None:
         import threading
         from app.services.backup_service import recover_interrupted
@@ -49,10 +57,11 @@ def create_app() -> FastAPI:
             from sqlalchemy import func
             from app.core.db import SessionLocal
             from app.models.project import OperationLog
+            from app.services.jobs import FINAL
             db = SessionLocal()
             try:
                 finished = db.query(OperationLog.op_key).filter(
-                    OperationLog.op_key.isnot(None), OperationLog.status.in_(["success", "error"]))
+                    OperationLog.op_key.isnot(None), OperationLog.status.in_(FINAL))
                 open_ops = (db.query(OperationLog.op_key, func.min(OperationLog.project_id), func.min(OperationLog.op_type))
                             .filter(OperationLog.op_key.isnot(None), ~OperationLog.op_key.in_(finished))
                             .group_by(OperationLog.op_key).all())

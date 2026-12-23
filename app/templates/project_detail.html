@@ -61,7 +61,11 @@
 .live-status.running{background:rgba(255,115,0,.15);color:var(--primary)}
 .live-status.success{background:rgba(34,197,94,.15);color:#22c55e}
 .live-status.error{background:rgba(239,68,68,.15);color:#ef4444}
-.live-body{height:260px;overflow:auto;background:var(--surface-dark);color:var(--on-dark);padding:14px;font-family:var(--font-mono);font-size:12px;line-height:1.6;white-space:pre-wrap;word-break:break-word;scrollbar-width:thin;scrollbar-color:#424242 #0f172a}
+.live-status:not(.running) + #liveStop{display:none}
+.manage-columns{display:grid;gap:16px;align-items:start}
+.manage-columns > .history-card{margin:0;min-width:0}
+@media (min-width:1400px){ .manage-columns{grid-template-columns:1fr 1fr} .control-grid{grid-template-columns:repeat(auto-fit,minmax(300px,1fr))} .control-grid > .control-card:nth-child(5){grid-column:auto} }
+.live-body{height:clamp(320px,55vh,760px);overflow:auto;background:var(--surface-dark);color:var(--on-dark);padding:14px;font-family:var(--font-mono);font-size:12px;line-height:1.6;white-space:pre-wrap;word-break:break-word;scrollbar-width:thin;scrollbar-color:#424242 #0f172a}
 .live-body::-webkit-scrollbar{width:10px;height:10px}
 .live-body::-webkit-scrollbar-track{background:#0f172a}
 .live-body::-webkit-scrollbar-thumb{background:#424242;border-radius:5px;border:2px solid #0f172a}
@@ -288,12 +292,14 @@
     </div>
     <div style="display:flex;gap:8px;align-items:center">
       <span id="liveStatus" class="live-status running">running</span>
+      <button class="btn btn-danger btn-xs" id="liveStop" onclick="DLJobs.stop(liveOpKey, pid)">Stop</button>
       <button class="btn btn-secondary btn-xs" onclick="closeLivePanel()">Close</button>
     </div>
   </div>
   <div id="liveBody" class="live-body"></div>
 </div>
 
+<div class="manage-columns">
 <!-- Operation History -->
 <div class="history-card">
   <h4>
@@ -327,6 +333,7 @@
       <tbody id="filesBody"></tbody>
     </table>
   </details>
+</div>
 </div>
 
 <!-- Ports Modal -->
@@ -535,6 +542,12 @@ async function doAction(action){
   openLivePanel(action.charAt(0).toUpperCase() + action.slice(1), 'running');
   const r=await fetch(`/api/projects/${pid}/${action}`,{method:method});
   const d=await r.json().catch(()=>({}));
+  if(!r.ok && d.detail === 'Stopped'){
+    setLiveStatus('stopped');
+    appendLine(action+' was stopped', 'info');
+    showToast(action.charAt(0).toUpperCase() + action.slice(1)+' was stopped', 'warn');
+    return refreshState();
+  }
   if(!r.ok){
     setLiveStatus('error');
     showToast(d.detail||action+' failed', 'error');
@@ -563,7 +576,7 @@ async function doPull(btn){
     const msg = d.status!=='success' ? (d.detail||'Pull failed')
       : d.changed ? ('Pulled: ' + (d.copied||0) + ' file(s) updated' + (d.removed ? ', ' + d.removed + ' removed' : '') + '. Rebuild to deploy.')
       : 'Already up to date';
-    showToast(msg, d.status==='success'?'success':'error');
+    showToast(msg, d.status==='success'?'success':d.status==='stopped'?'warn':'error');
     if(d.status==='success') refreshState();
   });
 }
@@ -592,6 +605,7 @@ async function startStream(type, btn, force){
       if(status === 'success' && last && /already up to date/i.test(last.textContent)) showToast('Already up to date; nothing to rebuild', 'success');
       else if(status === 'success') showToast(opLabel(data.op_type)+' finished', 'success');
       else if(status === 'error') showToast(opLabel(data.op_type)+' failed. See the log.', 'error');
+      else if(status === 'stopped') showToast(opLabel(data.op_type)+' was stopped', 'warn');
     });
   });
 }
@@ -727,7 +741,8 @@ async function loadHistory(){
       <td data-label="Status"><span class="status-tag ${o.status}">${o.status}</span></td>
       <td class="action-cell">
         <button class="btn btn-secondary btn-xs" onclick="viewOperation('${o.op_key}')">View</button>
-        <button class="btn btn-danger btn-xs" onclick="deleteOperation('${o.op_key}')">Delete</button>
+        ${o.status === 'running' ? `<button class="btn btn-danger btn-xs" onclick="DLJobs.stop('${o.op_key}')">Stop</button>`
+          : `<button class="btn btn-danger btn-xs" onclick="deleteOperation('${o.op_key}')">Delete</button>`}
       </td>
     </tr>
   `).join('');

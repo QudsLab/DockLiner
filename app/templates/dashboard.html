@@ -3,7 +3,9 @@
 {% block content %}
 
 <style>
-  .dash-wrap{max-width:1100px}
+  .dash-pair{display:grid;gap:16px;margin-bottom:16px}
+  .dash-pair .dash-section{margin:0}
+  @media (min-width:1300px){ .dash-pair{grid-template-columns:repeat(3,minmax(0,1fr))} .dash-pair .dash-grid{grid-template-columns:1fr 1fr} .dash-pair .dash-grid-3{grid-template-columns:1fr} .dash-pair .dash-grid-3 .dash-card{min-height:0} }
   .dash-hero{margin-bottom:18px}
   .dash-hero h1{margin:0;font-size:2.4rem;font-weight:700}
   .dash-hero p{margin:4px 0 0;color:var(--muted);font-size:.95rem}
@@ -16,6 +18,50 @@
   .dash-card .value{font-size:2.4rem;font-family:var(--font-mono);color:var(--ink);line-height:1}
   .dash-card .value-sm{font-size:1.7rem}
   .dash-card .sub{font-size:11px;color:var(--muted);margin-top:8px}
+  .now-grid{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:12px}
+  .meter{height:6px;border-radius:3px;background:var(--hairline);margin-top:10px;overflow:hidden}
+  .meter i{display:block;height:100%;width:0;border-radius:3px;background:var(--c1);transition:width .4s}
+  .meter i.warn{background:var(--warning)} .meter i.bad{background:var(--error)}
+  #monitor{--c1:#338ced;--c2:#e76624}
+  :root[data-theme="light"] #monitor{--c1:#257de0;--c2:#f47230}
+  .monitor-bar{display:flex;align-items:center;gap:14px;flex-wrap:wrap;margin:18px 0 12px}
+  .range-buttons{display:flex;border:1px solid var(--hairline);border-radius:var(--radius-md);overflow:hidden}
+  .range-buttons button{border:0;border-right:1px solid var(--hairline);background:transparent;color:var(--body);font:inherit;font-size:13px;padding:8px 14px;cursor:pointer;white-space:nowrap}
+  .range-buttons button:last-child{border-right:0}
+  .range-buttons button:hover{background:rgba(127,127,127,.12)}
+  .range-buttons button[aria-pressed="true"]{background:var(--primary);color:var(--on-primary);font-weight:600}
+  .monitor-of{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--body)}
+  .monitor-of select{width:auto;max-width:260px;padding:7px 10px;font-size:13px}
+  .monitor-note{font-size:12px;color:var(--muted);margin:0}
+  .charts{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;transition:opacity .15s}
+  .charts.is-loading{opacity:.55}
+  .chart{margin:0;padding:12px 14px 8px;border:1px solid var(--hairline);border-radius:var(--radius-md);min-width:0}
+  .chart figcaption{display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;font-size:14px;color:var(--ink)}
+  .chart-now{font-size:12px;color:var(--body)}
+  .chart-legend{display:flex;gap:14px;font-size:12px;color:var(--body);margin-top:4px}
+  .chart-legend span{display:inline-flex;align-items:center;gap:6px}
+  .key{display:inline-block;width:14px;height:3px;border-radius:2px;flex:none} .key.s1{background:var(--c1)} .key.s2{background:var(--c2)}
+  .chart-plot{position:relative;margin-top:6px;min-height:170px}
+  .chart-plot svg{display:block;touch-action:pan-y} .chart-plot svg:focus-visible{outline:2px solid var(--primary);outline-offset:2px}
+  .chart-empty{height:170px;display:grid;place-items:center;font-size:13px;color:var(--muted)}
+  .grid-line{stroke:var(--hairline);stroke-width:1;opacity:.6} .axis-line{stroke:var(--muted);stroke-width:1}
+  .tick{fill:var(--body);font-size:11px;font-family:system-ui,sans-serif}
+  .series{fill:none;stroke-width:2;stroke-linejoin:round;stroke-linecap:round} .series.s1{stroke:var(--c1)} .series.s2{stroke:var(--c2)}
+  .dot{stroke:var(--surface-card);stroke-width:2} .dot.s1{fill:var(--c1)} .dot.s2{fill:var(--c2)}
+  .cross{stroke:var(--body);stroke-width:1;opacity:.7}
+  .chart-tip{position:absolute;top:4px;pointer-events:none;background:var(--canvas);border:1px solid var(--hairline);border-radius:var(--radius-md);padding:8px 10px;font-size:12px;color:var(--body);white-space:nowrap;box-shadow:0 4px 14px rgba(0,0,0,.25);z-index:2}
+  .tip-time{margin-bottom:4px} .tip-row{display:flex;align-items:center;gap:8px} .tip-row strong{color:var(--ink)}
+  .monitor-h3{margin:20px 0 8px;font-size:1rem;color:var(--ink)}
+  .monitor-scroll{overflow-x:auto} .monitor-scroll.tall{max-height:420px;overflow:auto;margin-top:8px}
+  .monitor-table td,.monitor-table th{white-space:nowrap;font-size:13px}
+  .link-btn{border:0;background:none;padding:4px 0;color:var(--ink);font:inherit;text-decoration:underline;text-underline-offset:3px;cursor:pointer}
+  #monitorTable{margin-top:14px} #monitorTable summary{cursor:pointer;font-size:13px;color:var(--body);padding:4px 0}
+  @media (max-width:1250px){ .charts{grid-template-columns:1fr 1fr} .now-grid{grid-template-columns:repeat(3,minmax(0,1fr))} }
+  @media (max-width:760px){
+    .charts{grid-template-columns:1fr} .now-grid{grid-template-columns:1fr 1fr;gap:8px}
+    .range-buttons{width:100%} .range-buttons button{flex:1;padding:11px 0;font-size:12px}
+    .chart{padding:12px 8px 8px}
+  }
   .dash-card .btn{margin-top:10px;font-size:11px;padding:5px 10px;min-height:28px}
   @media (max-width:900px){
     .dash-grid{grid-template-columns:repeat(2,1fr)}
@@ -34,9 +80,35 @@
 <div class="dash-wrap">
   <div class="dash-hero">
     <h1>Dashboard</h1>
-    <p>Overview of projects, containers, and images.</p>
+    <p>Server resources, projects, containers and images.</p>
   </div>
 
+  <section class="dash-section" id="monitor">
+    <h2>Resource monitor</h2>
+    <div class="now-grid">
+      {% for id, label, meter in [('cpu','CPU now',1),('ram','Memory now',1),('disk','Disk space',1),('net','Network now',0),('io','Disk activity now',0),('up','Server up for',0)] %}
+      <div class="dash-card" id="now-{{ id }}">
+        <div class="label">{{ label }}</div>
+        <div class="value value-sm"><span class="skel skel-text"></span></div>
+        {% if meter %}<div class="meter"><i></i></div>{% endif %}
+        <div class="sub">&nbsp;</div>
+      </div>
+      {% endfor %}
+    </div>
+    <div class="monitor-bar">
+      <div class="range-buttons" role="group" aria-label="Period">
+        {% for id, label in [('10m','10 min'),('1h','1 hour'),('6h','6 hours'),('24h','24 hours'),('7d','7 days'),('30d','1 month')] %}<button type="button" data-range="{{ id }}" aria-pressed="false">{{ label }}</button>{% endfor %}
+      </div>
+      <label class="monitor-of">Show <select id="monitorOf" class="input"><option value="">Whole server</option></select></label>
+      <span class="monitor-note" id="monitorNote"></span>
+    </div>
+    <div class="charts" id="monitorCharts"></div>
+    <h3 class="monitor-h3">Containers in this period</h3>
+    <div class="monitor-scroll" id="monitorContainers"></div>
+    <details id="monitorTable"><summary>Show the numbers as a table</summary><div class="monitor-scroll tall"><table class="table monitor-table" id="monitorRows"></table></div></details>
+  </section>
+
+  <div class="dash-pair">
   <section class="dash-section" id="dashOverview">
     <h2>Overview</h2>
     <div class="dash-grid">
@@ -102,6 +174,8 @@
     </div>
   </section>
 
+  </div>
+
   <script>
   (function(){
     try{ localStorage.removeItem('dockliner_docker_install'); }catch(e){}
@@ -146,5 +220,6 @@
   autoRefresh(15000, () => { loadCounts.idle(); loadDocker.idle(); });
   </script>
 </div>
+<script src="{{ static_url('js/resources.js') }}"></script>
 
 {% endblock %}

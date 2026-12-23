@@ -218,6 +218,12 @@ Not covered: folders outside the project folder and volumes on other storage dri
 
 In `.env`: `DOCKLINER_BACKUP_KEEP` (default 3) and `DOCKLINER_BACKUP_DIR` (default `backups/`, for example another disk).
 
+## Stopping work, logs and the resource monitor
+
+- **Stop:** everything that runs (build, deploy, backup, restore, restart, download, upgrade) is listed in the corner of every page with a **Stop** button, which asks first. A stopped build leaves the running app alone; a deploy stopped while it replaces the app puts the previous version back. Steps that would damage data when cut short, such as the second half of a restore, finish first.
+- **Logs:** the Logs page has the logs of all builds and deploys, the containers, DockLiner itself, errors, user activity and notifications, with search.
+- **Resource monitor:** the Dashboard shows CPU, memory, disk and network of the server and of each container, live and for up to one month. The history is in `logs/metrics.db` (about 15 MB for a month with six containers).
+
 ## Remote access (MCP)
 
 An AI client such as Claude Code can manage the server through `https://<your-dockliner>/mcp`, without SSH: read status and logs, control every container on the server, edit project files, add any repository your saved GitHub token can read, deploy any branch, tag or commit (or a pasted compose file), test the running app over HTTP, and upgrade DockLiner. GitHub tokens stay inside DockLiner; the MCP tools never return them.

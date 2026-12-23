@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from app.core.config import settings
+from app.services import jobs
 
 ROOT = Path(__file__).resolve().parent.parent.parent
 STATE_FILE = ROOT / "logs" / "self_update.json"
@@ -39,7 +40,7 @@ BOOT_AT = datetime.utcnow().isoformat() + "Z"
 
 
 def _git(*args: str, timeout: int = 60) -> subprocess.CompletedProcess:
-    return subprocess.run(
+    return jobs.run(
         ["git", *args], cwd=str(ROOT), capture_output=True, text=True,
         encoding="utf-8", errors="replace", timeout=timeout,
     )
@@ -204,7 +205,8 @@ class SelfUpdateService:
             "log": [],
         }
         cls._write_state(state)
-        threading.Thread(target=cls._run, args=(state,), daemon=True).start()
+        jobs.claim("upgrade", "The DockLiner upgrade", op_key="upgrade")
+        threading.Thread(target=jobs.do, args=("upgrade", cls._run, state), daemon=True).start()
         return {"ok": True, "boot_id": BOOT_ID}
 
     @classmethod
@@ -323,8 +325,14 @@ class SelfUpdateService:
             if not cls._backup(state, info.get("commit") or "", upstream):
                 return
 
-            if info.get("requirements_changed") and not cls._pip_install(state, upstream):
-                return
+            if info.get("requirements_changed"):
+                jobs.check()
+                with jobs.shield("installing packages"):  # cut short, DockLiner may not start again
+                    if not cls._pip_install(state, upstream):
+                        return
+            jobs.check()
+            if jobs.current():
+                jobs.current().shields.append("putting the new version in place")
 
             if not HELPER.exists():
                 return cls._fail(state, f"missing helper script: {HELPER}")
@@ -345,6 +353,8 @@ class SelfUpdateService:
             service = own_service()
             if not cls._start_outside_service(helper, service):
                 subprocess.Popen(helper, env={**os.environ, "DOCKLINER_SERVICE": service}, **kwargs)
+        except jobs.Stopped:
+            cls._fail(state, "Stopped. DockLiner stays on the version it had.")
         except Exception as e:
             cls._fail(state, f"{type(e).__name__}: {e}")
         finally:

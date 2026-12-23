@@ -3,7 +3,7 @@ import uuid
 from datetime import datetime, timedelta
 from typing import List, Optional, Dict, Any
 from pydantic import BaseModel, Field
-from fastapi import APIRouter, Depends, HTTPException, Request, Response, Form
+from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request, Response
 from fastapi.responses import RedirectResponse, StreamingResponse
 from sqlalchemy.orm import Session
 from sqlalchemy import func
@@ -29,6 +29,8 @@ from app.schemas.monitoring import (
 )
 from app.services.dockliner_service import DockLinerService
 from app.services import backup_service as backups
+from contextlib import contextmanager
+from app.services import jobs
 from app.services.deploy_service import DeployService, claim_project, release_project, run_claimed
 from app.services.github_download_service import GitHubDownloadService
 from app.services.log_service import LogService
@@ -48,7 +50,17 @@ from app.env_maker import refine_env, validate_env_content
 def _claim_or_409(pid: int, what: str) -> None:
     busy = claim_project(pid, what)
     if busy:
-        raise HTTPException(status_code=409, detail=f"{busy} is already running for this project; wait for it to finish.")
+        raise HTTPException(status_code=409, detail=f"{busy} is already running for this project; wait for it to finish or stop it.")
+
+
+@contextmanager
+def _as_job(pid):
+    """The request itself does the work of the claimed job, so that Stop can end it."""
+    try:
+        with jobs.running(jobs.get(pid)):
+            yield
+    except jobs.Stopped:
+        raise HTTPException(status_code=409, detail="Stopped")
 
 
 def _keep_copy(p, target: Path, action: str) -> None:
@@ -294,8 +306,11 @@ def pull_project(pid: int, request: Request, db: Session = Depends(get_db), user
     lines: List[str] = []
     _claim_or_409(pid, "A pull")
     try:
-        backups.keep_source(p, lines.append)
-        result = DeployService.pull_latest(p, tok.token if tok else None, lines.append)
+        with _as_job(pid):
+            backups.keep_source(p, lines.append)
+            result = DeployService.pull_latest(p, tok.token if tok else None, lines.append)
+    except HTTPException:
+        return {"status": "stopped", "detail": "Stopped. The app keeps running the version it had.", "log": lines}
     except Exception as e:
         return {"status": "error", "detail": str(e), "log": lines}
     finally:
@@ -369,7 +384,7 @@ def op_log_stream(pid: int, op_key: str, last_id: int = 0, user: str = Depends(r
                 final = db.query(OperationLog).filter(
                     OperationLog.project_id == pid,
                     OperationLog.op_key == op_key,
-                    OperationLog.status.in_(['success', 'error'])
+                    OperationLog.status.in_(jobs.FINAL)
                 ).order_by(OperationLog.id.desc()).first()
                 if final and final.id <= cur_last:
                     yield f"id: {cur_last}\ndata: {json.dumps({'line': '', 'status': final.status, 'done': True})}\n\n"
@@ -401,7 +416,7 @@ def list_operations(pid: int, limit: int = 30, db: Session = Depends(get_db), us
         out.append({
             'op_key': r.op_key,
             'op_type': r.op_type,
-            'last_at': r.last_at.isoformat() if r.last_at else None,
+            'last_at': r.last_at.isoformat() + 'Z' if r.last_at else None,
             'line_count': r.line_count,
             'status': status[0] if status else 'unknown',
         })
@@ -712,7 +727,8 @@ def delete_project(pid: int, backup: bool = True, db: Session = Depends(get_db),
     try:
         if backup:
             try:
-                backups.create(p, lambda _line: None, "deleted", "before the project was deleted")
+                with _as_job(pid):
+                    backups.create(p, lambda _line: None, "deleted", "before the project was deleted")
             except (backups.BackupError, OSError) as e:
                 raise HTTPException(status_code=409, detail=f"Not deleted, because the backup failed: {e}")
         if p.deploy_path:
@@ -912,7 +928,8 @@ def start_project(pid: int, request: Request, db: Session = Depends(get_db), use
         raise HTTPException(status_code=423, detail="Project is locked")
     _claim_or_409(pid, "A start")
     try:
-        rc, out = DockLinerService.compose_up(str(p.deploy_path), p.compose_file)
+        with _as_job(pid):
+            rc, out = DockLinerService.compose_up(str(p.deploy_path), p.compose_file)
     finally:
         release_project(pid)
     statuses = ProjectStatusService.sync_status(db, p, commit=True)
@@ -942,7 +959,8 @@ def stop_project(pid: int, request: Request, db: Session = Depends(get_db), user
         raise HTTPException(status_code=423, detail="Project is locked")
     _claim_or_409(pid, "A stop")
     try:
-        rc, out = DockLinerService.compose_down(str(p.deploy_path), p.compose_file)
+        with _as_job(pid):
+            rc, out = DockLinerService.compose_down(str(p.deploy_path), p.compose_file)
     finally:
         release_project(pid)
     statuses = ProjectStatusService.sync_status(db, p, commit=True)
@@ -958,8 +976,9 @@ def restart_project(pid: int, request: Request, db: Session = Depends(get_db), u
         raise HTTPException(status_code=423, detail="Project is locked")
     _claim_or_409(pid, "A restart")
     try:
-        DockLinerService.compose_down(str(p.deploy_path), p.compose_file)
-        rc, out = DockLinerService.compose_up(str(p.deploy_path), p.compose_file)
+        with _as_job(pid):
+            DockLinerService.compose_down(str(p.deploy_path), p.compose_file)
+            rc, out = DockLinerService.compose_up(str(p.deploy_path), p.compose_file)
     finally:
         release_project(pid)
     statuses = ProjectStatusService.sync_status(db, p, commit=True)
@@ -1012,7 +1031,13 @@ def exec_in_container(pid: int, cmd: str = Form(...), db: Session = Depends(get_
     cid = stats[0].get("ID") or stats[0].get("Container")
     if not cid:
         raise HTTPException(status_code=400, detail="Could not identify container")
-    rc, out = DockLinerService.run_docker_exec(cid, cmd)
+    key = f"exec-{uuid.uuid4().hex}"
+    jobs.claim(key, f"A command in {p.name}", "command", project_id=pid)
+    try:
+        with _as_job(key):
+            rc, out = DockLinerService.run_docker_exec(cid, cmd)
+    finally:
+        jobs.release(key)
     return {"rc": rc, "output": out}
 
 @router.delete("/projects/{pid}/operations/{op_key}")
@@ -1025,7 +1050,7 @@ def delete_operation(pid: int, op_key: str, db: Session = Depends(get_db), user:
     return {"ok": True}
 
 @router.get("/projects/{pid}/logs")
-def project_logs(pid: int, tail: int = 200, db: Session = Depends(get_db), user: str = Depends(require_auth)):
+def project_logs(pid: int, tail: int = Query(200, ge=1, le=20000), db: Session = Depends(get_db), user: str = Depends(require_auth)):
     p = db.query(Project).filter(Project.id == pid).first()
     if not p:
         raise HTTPException(status_code=404, detail="Not found")
@@ -1377,7 +1402,7 @@ def container_ports(cid: str, user: str = Depends(require_auth)):
     return DockLinerService.inspect_container_ports(cid)
 
 @router.get("/docker/containers/{cid}/logs")
-def container_logs(cid: str, tail: int = 200, user: str = Depends(require_auth)):
+def container_logs(cid: str, tail: int = Query(200, ge=1, le=20000), user: str = Depends(require_auth)):
     return {"logs": DockLinerService.container_logs(cid, tail)}
 
 @router.get("/docker/containers/{cid}/top")
@@ -1557,11 +1582,9 @@ def github_download(body: dict, db: Session = Depends(get_db), user: str = Depen
     # Run download in background thread so the UI can poll progress
     def progress(_dl):
         pass
-    thread = threading.Thread(
-        target=GitHubDownloadService.run_download,
-        args=(dl.id, token_str, SessionLocal, progress),
-        daemon=True,
-    )
+    key = f"download-{dl.id}"
+    jobs.claim(key, f"The download of {owner}/{repo}", "download", op_key=key)
+    thread = threading.Thread(target=jobs.do, args=(key, GitHubDownloadService.run_download, dl.id, token_str, SessionLocal, progress), daemon=True)
     thread.start()
     return {"download_id": dl.id, "status": dl.status, "owner": owner, "repo": repo, "ref": ref}
 

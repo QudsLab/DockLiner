@@ -110,7 +110,7 @@ class ProjectStatusService:
 
     @staticmethod
     def build_label(status: str) -> str:
-        return {"success": "build_success", "error": "build_failed"}.get(status, "building")
+        return {"success": "build_success", "error": "build_failed", "stopped": "build_stopped"}.get(status, "building")
 
     @staticmethod
     def sync_status(db, project, commit: bool = True) -> Dict[str, str]:

@@ -1,123 +1,234 @@
 {% extends "base.html" %}
-
 {% block title %}Logs — DockLiner{% endblock %}
-
 {% block content %}
-<div class="card">
-  <div class="card-header" style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
-    <div>
-      <h2 class="section-title" style="margin:0;">System Logs</h2>
-      <p class="muted" style="margin:4px 0 0;font-size:12px;">Docker, daemon, deploy, and preflight events grouped by day. Older ones load as you scroll.</p>
-    </div>
-    <div style="display:flex;gap:8px;align-items:center;">
-      <select id="logSource" class="form-control" style="min-width:140px;font-size:13px;" onchange="refreshLogs()">
-        <option value="">All sources</option>
-        <option value="docker">docker</option>
-        <option value="daemon">daemon</option>
-        <option value="system">system</option>
-        <option value="deploy">deploy</option>
-        <option value="preflight">preflight</option>
-      </select>
-      <button class="btn btn-secondary btn-sm" onclick="refreshLogs()">↻ Refresh</button>
-      <button class="btn btn-sm" onclick="clearLogs()">Clear</button>
-    </div>
-  </div>
-
-  <div id="logDays"></div>
-  <div id="logMore"></div>
-</div>
-
 <style>
-.log-day { margin-bottom: 18px; }
-.log-day-header { font-family: var(--font-mono); font-size: 15px; font-weight: 600; color: var(--ink); padding: 10px 0; border-bottom: 1px solid var(--hairline); margin-bottom: 6px; }
-.log-list { display: flex; flex-direction: column; gap: 6px; }
-.log-row { content-visibility: auto; contain-intrinsic-size: auto 38px; display: grid; grid-template-columns: 48px 70px 56px 1fr auto auto; gap: 10px; align-items: start; padding: 8px 10px; border-radius: var(--radius-md); background: var(--surface-soft); font-family: var(--font-mono); font-size: 12px; }
-.log-time { color: var(--muted); padding-top: 2px; }
-.log-message { color: var(--ink); word-break: break-word; }
-.log-badge { display: inline-block; padding: 2px 6px; border-radius: 999px; font-size: 10px; text-transform: uppercase; font-weight: 600; }
-.source-docker { background: #1e3a8a; color: #93c5fd; }
-.source-daemon { background: #3f2c06; color: #fbbf24; }
-.source-system { background: #064e3b; color: #6ee7b7; }
-.source-deploy { background: #312e81; color: #a5b4fc; }
-.source-preflight { background: #4c0519; color: #fda4af; }
-.level-info { background: var(--surface-card); color: var(--muted); }
-.level-warn { background: #451a03; color: #fbbf24; }
-.level-error { background: #450a0a; color: #fca5a5; }
-.log-project { color: var(--muted); font-size: 11px; }
-.log-toggle { background: transparent; border: 1px solid var(--hairline); color: var(--muted); border-radius: var(--radius-md); padding: 2px 8px; cursor: pointer; font-size: 11px; }
-.log-details { display: none; grid-column: 1 / -1; white-space: pre-wrap; color: var(--muted); margin: 4px 0 0; padding: 8px; background: var(--surface-card); border-radius: var(--radius-md); }
-.log-details.open { display: block; }
-.empty-state { padding: 40px; text-align: center; color: var(--muted); font-size: 14px; }
-@media (max-width: 700px) {
-  .log-row { grid-template-columns: 48px 1fr; }
-  .log-badge, .log-project, .log-toggle { justify-self: start; }
+.log-tabs{display:flex;gap:4px;border-bottom:1px solid var(--hairline);margin:16px 0 14px;overflow-x:auto;scrollbar-width:none}
+.log-tabs button{border:0;border-bottom:3px solid transparent;background:none;color:var(--body);font:inherit;font-size:14px;padding:10px 14px;cursor:pointer;white-space:nowrap}
+.log-tabs button:hover{color:var(--ink)}
+.log-tabs button[aria-selected="true"]{color:var(--ink);font-weight:600;border-bottom-color:var(--primary)}
+.log-tools{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:14px}
+.log-tools .input{width:auto;font-size:13px;padding:8px 12px}
+.log-tools [type=search]{flex:1 1 240px;max-width:460px}
+.log-tools [hidden]{display:none}
+.log-help{margin:0 0 12px;font-size:13px;color:var(--muted)}
+.log-day-header{font-size:14px;font-weight:600;color:var(--ink);padding:14px 0 6px}
+.log-item{border:1px solid var(--hairline);border-radius:var(--radius-md);margin-bottom:6px;background:var(--surface-soft);content-visibility:auto;contain-intrinsic-size:auto 42px}
+.log-item > summary,.log-item > .log-head{display:grid;grid-template-columns:76px 110px 80px minmax(0,150px) minmax(0,1fr) 20px;gap:12px;align-items:baseline;padding:9px 12px;font-family:var(--font-mono);font-size:12.5px;list-style:none}
+.log-item > summary{cursor:pointer}
+.log-item > summary::-webkit-details-marker{display:none}
+.log-item > summary::after{content:"\203A";justify-self:end;color:var(--muted);font-size:16px;line-height:1}
+.log-item[open] > summary::after{transform:rotate(90deg)}
+.log-item > summary:hover{background:rgba(127,127,127,.08)}
+.log-at,.log-proj{color:var(--muted);overflow-wrap:anywhere}
+.log-tag{color:var(--body);overflow-wrap:anywhere}
+.log-title{color:var(--ink);overflow-wrap:anywhere}
+.log-level{font-size:11px;font-weight:700;text-transform:uppercase;color:var(--muted)}
+.log-level.error,.log-level.critical{color:var(--error)} .log-level.warn,.log-level.warning{color:var(--warning)} .log-level.success{color:var(--success)}
+.log-full{margin:0;padding:12px;border-top:1px solid var(--hairline);white-space:pre-wrap;overflow-wrap:anywhere;font-family:var(--font-mono);font-size:12px;line-height:1.6;color:var(--body);max-height:65vh;overflow:auto}
+.log-text{margin:0;padding:14px;border:1px solid var(--hairline);border-radius:var(--radius-md);background:var(--surface-soft);color:var(--body);white-space:pre-wrap;overflow-wrap:anywhere;font-family:var(--font-mono);font-size:12.5px;line-height:1.6;height:calc(100vh - 330px);min-height:320px;overflow:auto}
+.log-none{padding:48px 16px;text-align:center;color:var(--muted);font-size:14px}
+@media (max-width:760px){
+  .log-item > summary,.log-item > .log-head{grid-template-columns:auto auto auto 1fr;gap:4px 10px}
+  .log-item > summary::after{display:none}
+  .log-title{grid-column:1/-1}
+  .log-tools .input{flex:1 1 100%;max-width:none}
 }
 </style>
 
-<script>
-const logDays = document.getElementById('logDays'), logMore = document.getElementById('logMore');
-let nextLog = null, logRun = 0, logBusy = false;
+<h1 class="hero-title" style="margin:0;">Logs</h1>
+<div class="log-tabs" role="tablist" id="logTabs"></div>
+<p class="log-help" id="logHelp"></p>
+<div class="log-tools">
+  <select class="input" id="logOf" aria-label="Which log"></select>
+  <select class="input" id="logTail" aria-label="How many lines"><option value="500">Last 500 lines</option><option value="2000">Last 2,000 lines</option><option value="20000">Last 20,000 lines</option></select>
+  <input class="input" type="search" id="logSearch" placeholder="Search" aria-label="Search in this log">
+  <button class="btn btn-secondary btn-sm" onclick="openLog()">Refresh</button>
+  <button class="btn btn-secondary btn-sm" id="logSave" onclick="saveLog()">Download</button>
+  <button class="btn btn-danger btn-sm" id="logClear" onclick="clearLogs()">Clear</button>
+</div>
+<div id="logList" role="tabpanel"></div>
+<div id="logMore"></div>
 
-async function refreshLogs(){
-  logRun++; nextLog = null; logBusy = false;
-  logDays.innerHTML = skeleton(8);
-  await loadLogs(true);
+<script>
+const LOGS = {
+  operations: ['Builds & deploys', 'Every build, deploy, start, stop, backup and restore of all projects. Open one to read its full log.'],
+  apps: ['App logs', 'What the containers themselves print.'],
+  system: ['System', 'Docker, daemon and deploy events of DockLiner.'],
+  errors: ['Errors', 'Errors of DockLiner itself, on the server and in the browser.'],
+  audit: ['Activity', 'Who did what: sign-ins, changes, stops and MCP calls.'],
+  notifications: ['Notifications', 'Notifications of the server, and those shown in this browser.'],
+  files: ['Log files', 'Log files that DockLiner writes on the server.'],
+};
+const $id = id => document.getElementById(id);
+const list = $id('logList'), more = $id('logMore'), of = $id('logOf');
+let kind = LOGS[location.hash.slice(1)] ? location.hash.slice(1) : 'operations';
+let next = null, run = 0, busy = false, lines = [];
+const asText = () => kind === 'apps' || kind === 'files';
+
+$id('logTabs').innerHTML = Object.entries(LOGS).map(([k, v]) => `<button type="button" role="tab" data-kind="${k}">${escapeHtml(v[0])}</button>`).join('');
+$id('logTabs').addEventListener('click', e => {
+  const b = e.target.closest('[data-kind]');
+  if(b) choose(b.dataset.kind);
+});
+addEventListener('hashchange', () => { const k = location.hash.slice(1); if(LOGS[k] && k !== kind) choose(k); });
+function choose(k){
+  kind = k;
+  history.replaceState(null, '', '#' + k);
+  $id('logSearch').value = '';
+  start();
 }
-async function loadLogs(first){
-  if(logBusy || (!first && nextLog === null)) return;
-  logBusy = true;
-  const run = logRun, q = new URLSearchParams({limit: 100});
-  const source = document.getElementById('logSource').value;
-  if(source) q.set('source', source);
-  if(!first) q.set('before', nextLog);
+async function start(){
+  const mine = ++run;
+  document.querySelectorAll('[data-kind]').forEach(b => b.setAttribute('aria-selected', b.dataset.kind === kind));
+  $id('logHelp').textContent = LOGS[kind][1];
+  $id('logClear').hidden = kind !== 'system';
+  $id('logTail').hidden = $id('logSave').hidden = !asText();
+  of.hidden = !asText() && kind !== 'operations';
+  list.innerHTML = skeleton(8); more.innerHTML = '';
+  of.innerHTML = '';
   try{
-    const r = await fetch('/api/logs?' + q, {cache:'no-store'});
-    if(r.redirected){ location.href = '/login'; return; }
-    if(!r.ok) throw new Error('The server answered ' + r.status);
-    const d = await r.json();
-    if(run !== logRun) return;  // another filter was chosen meanwhile
-    if(first) logDays.innerHTML = '';
-    logMore.innerHTML = '';
-    addLogs(d.groups);
-    nextLog = d.next;
-    if(!logDays.children.length) logDays.innerHTML = '<div class="empty-state">No system logs yet. Events appear when DockLiner talks to Docker or you start/stop the daemon.</div>';
-  }catch(e){
-    if(run !== logRun) return;
-    if(first) logDays.innerHTML = '';
-    logMore.innerHTML = '<div class="load-error"><span></span><button type="button" class="btn btn-secondary btn-sm">Retry</button></div>';
-    logMore.querySelector('span').textContent = 'Could not load the logs. ' + e.message;
-    logMore.querySelector('button').onclick = () => first ? refreshLogs() : loadLogs(false);
-    return;
-  }finally{ if(run === logRun) logBusy = false; }
-  watchEnd();
+    if(kind === 'operations'){
+      const d = await get('/api/overview/projects?live=false');
+      if(mine !== run) return;
+      options([['', 'All projects'], ...d.projects.map(p => [p.id, p.name])]);
+    } else if(kind === 'apps'){
+      const d = await get('/api/docker/containers');
+      if(mine !== run) return;
+      const all = (Array.isArray(d) ? d : d.containers).map(c => [c.ID || c.id || c.Id, (c.Names || c.name || c.names || '') + ' (' + (c.State || c.state || c.Status || c.status || '') + ')']);
+      if(!all.length) return none('There are no containers.');
+      options(all);
+    } else if(kind === 'files'){
+      const d = await get('/api/overview/log-files');
+      if(mine !== run) return;
+      if(!d.files.length) return none('DockLiner has written no log files. They appear when something goes wrong.');
+      options(d.files.map(f => [f.name, f.name + ' (' + humanSize(f.size) + ')']));
+    }
+  }catch(e){ if(mine === run) failed(e, start); return; }
+  openLog();
+}
+function options(items){ of.innerHTML = items.map(([v, t]) => `<option value="${escapeHtml(v)}">${escapeHtml(t)}</option>`).join(''); }
+function none(text){ list.innerHTML = '<div class="log-none"></div>'; list.firstElementChild.textContent = text; }
+async function get(url){
+  const r = await fetch(url, {cache:'no-store'});
+  if(r.redirected){ location.href = '/login'; throw new Error('Signed out'); }
+  const d = await r.json().catch(() => ({}));
+  if(!r.ok) throw new Error(d.detail || 'The server answered ' + r.status);
+  return d;
+}
+function failed(e, again){
+  more.innerHTML = '<div class="load-error"><span></span><button type="button" class="btn btn-secondary btn-sm">Retry</button></div>';
+  more.querySelector('span').textContent = 'Could not load this. ' + e.message;
+  more.querySelector('button').onclick = again;
+  if(list.querySelector('.skel')) list.innerHTML = '';
+}
+
+function openLog(){
+  run++; busy = false; next = null; more.innerHTML = '';
+  if(asText()) return openText();
+  list.innerHTML = skeleton(8);
+  loadPart(true);
+}
+async function openText(){
+  const mine = run, tail = $id('logTail').value;
+  if(!of.value) return;
+  list.innerHTML = skeleton(8);
+  try{
+    const d = await get((kind === 'files' ? '/api/overview/log-files/' : '/api/docker/containers/') + encodeURIComponent(of.value) + (kind === 'files' ? '' : '/logs') + '?tail=' + tail);
+    if(mine !== run) return;
+    lines = (d.logs || '').split('\n');
+    showText();
+  }catch(e){ if(mine === run) failed(e, openLog); }
+}
+function showText(){
+  const q = $id('logSearch').value.trim().toLowerCase(), hit = q ? lines.filter(l => l.toLowerCase().includes(q)) : lines;
+  if(!hit.join('').trim()) return none(q ? 'No line contains "' + $id('logSearch').value.trim() + '".' : 'This log is empty.');
+  list.innerHTML = '<pre class="log-text" tabindex="0"></pre>';
+  list.firstElementChild.textContent = hit.join('\n');
+  list.firstElementChild.scrollTop = 1e9;
+}
+function saveLog(){
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([lines.join('\n')], {type:'text/plain'}));
+  a.download = (of.selectedOptions[0] ? of.selectedOptions[0].textContent.split(' (')[0] : 'log').replace(/[^\w.-]+/g, '_').replace(/\.log$/, '') + '.log';
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+
+async function loadPart(first){
+  if(busy || (!first && next === null)) return;
+  busy = true;
+  const mine = run, q = new URLSearchParams({limit: 100}), search = $id('logSearch').value.trim();
+  if(search) q.set('search', search);
+  if(!first) q.set('before', next);
+  if(kind === 'operations' && of.value) q.set('project', of.value);
+  try{
+    const d = await get('/api/overview/logs/' + kind + '?' + q);
+    if(mine !== run) return;
+    if(first) list.innerHTML = '';
+    more.innerHTML = '';
+    next = d.next;
+    let items = d.items;
+    if(kind === 'notifications' && first)
+      items = [...shownToasts().filter(t => t.title.toLowerCase().includes(search.toLowerCase())).map(t => ({...t, tag: 'browser'})), ...items].sort((a, b) => a.at < b.at ? 1 : -1);
+    add(items);
+    if(!list.children.length) none(search ? 'Nothing found for "' + search + '".' : 'Nothing here yet.');
+  }catch(e){ if(mine === run) failed(e, () => first ? openLog() : loadPart(false)); return; }
+  finally{ if(mine === run) busy = false; }
+  if(end) end.unobserve(more);
+  if(next !== null) end ? end.observe(more) : loadPart(false);
 }
 // Observing again reports the current position, so a short list keeps loading until it fills the page.
-const endSeen = 'IntersectionObserver' in window ? new IntersectionObserver(items => {
-  if(items.some(i => i.isIntersecting)) loadLogs(false);
+const end = 'IntersectionObserver' in window ? new IntersectionObserver(items => {
+  if(items.some(i => i.isIntersecting)) loadPart(false);
 }, {rootMargin: '600px'}) : null;
-function watchEnd(){
-  if(!endSeen) return void (nextLog !== null && loadLogs(false));
-  endSeen.unobserve(logMore);
-  if(nextLog !== null) endSeen.observe(logMore);
-}
 
-function addLogs(groups){
+function add(items){
   const h = escapeHtml;
-  for(const day of Object.keys(groups).sort().reverse()){
-    const rows = groups[day].map(log => `<div class="log-row"><span class="log-time">${log.created_at ? h(log.created_at.slice(11, 16)) : '--:--'}</span><span class="log-badge source-${h(log.source)}">${h(log.source)}</span><span class="log-badge level-${h(log.level)}">${h(log.level)}</span><span class="log-message">${h(log.message)}</span>${log.project_id ? `<span class="log-project">project #${log.project_id}</span>` : ''}${log.details ? `<button class="log-toggle" onclick="this.nextElementSibling.classList.toggle('open')">details</button><pre class="log-details">${h(log.details)}</pre>` : ''}</div>`).join('');
-    const last = logDays.lastElementChild;
-    if(last && last.dataset.day === day) last.querySelector('.log-list').insertAdjacentHTML('beforeend', rows);
-    else logDays.insertAdjacentHTML('beforeend', `<div class="log-day" data-day="${h(day)}"><div class="log-day-header">${h(day)}</div><div class="log-list">${rows}</div></div>`);
+  for(const i of items){
+    const d = i.at ? new Date(i.at) : null, day = d ? d.toLocaleDateString(undefined, {weekday:'short', day:'numeric', month:'long', year:'numeric'}) : 'No date';
+    let group = list.lastElementChild;
+    if(!group || group.dataset.day !== day){
+      group = document.createElement('section'); group.dataset.day = day;
+      group.innerHTML = '<div class="log-day-header"></div>'; group.firstElementChild.textContent = day;
+      list.appendChild(group);
+    }
+    const open = !!(i.op_key || (i.details || '').trim());
+    const cells = `<span class="log-at">${d ? h(d.toLocaleTimeString([], {hour:'2-digit', minute:'2-digit', second:'2-digit', hour12:false})) : '-'}</span><span class="log-tag">${h(i.tag)}</span><span class="log-level ${h(i.level)}">${h(i.level)}</span><span class="log-proj">${h(i.project)}</span><span class="log-title">${h(i.title)}</span>`;
+    const row = document.createElement(open ? 'details' : 'div');
+    row.className = 'log-item';
+    row.innerHTML = open ? `<summary>${cells}</summary><pre class="log-full"></pre>` : `<div class="log-head">${cells}</div>`;
+    if(open){
+      const full = row.lastElementChild;
+      if(!i.op_key) full.textContent = i.details;
+      else row.addEventListener('toggle', async () => {
+        if(!row.open || full.dataset.done) return;
+        full.textContent = 'Loading...';
+        try{
+          const o = await get('/api/projects/' + i.project_id + '/operations/' + encodeURIComponent(i.op_key));
+          full.textContent = o.lines.map(l => (l.created_at ? new Date(l.created_at + 'Z').toLocaleTimeString([], {hour12:false}) + '  ' : '') + (l.line || '')).join('\n');
+          full.dataset.done = '1';
+        }catch(e){ full.textContent = 'Could not load this. ' + e.message; }
+      });
+    }
+    group.appendChild(row);
   }
 }
+
+let typing = null;
+$id('logSearch').addEventListener('input', () => {
+  clearTimeout(typing);
+  typing = setTimeout(() => asText() ? (lines.length && showText()) : openLog(), 300);
+});
+of.addEventListener('change', openLog);
+$id('logTail').addEventListener('change', openLog);
 
 function clearLogs(){
   showConfirmModal('Clear all system logs?', 'This cannot be undone.', 'Clear', 'btn-danger', async () => {
     const r = await fetch('/api/logs', {method: 'DELETE'});
     showToast(r.ok ? 'Logs cleared' : 'Clear failed', r.ok ? 'success' : 'error');
-    if(r.ok) refreshLogs();
+    if(r.ok) openLog();
   });
 }
-refreshLogs();
+start();
 </script>
 {% endblock %}

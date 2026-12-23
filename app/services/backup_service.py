@@ -33,6 +33,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Set
 
+from app.services import jobs
 from app.core.config import settings
 from app.core.db import SessionLocal
 from app.models.project import AccessToken, Project
@@ -66,7 +67,7 @@ class BackupError(RuntimeError):
 
 def _docker(*args: str, cwd: Optional[str] = None, timeout: int = 180, check: bool = True) -> str:
     try:
-        r = subprocess.run(["docker", *args], cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout)
+        r = jobs.run(["docker", *args], cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout)
     except subprocess.TimeoutExpired:
         raise BackupError(f"docker {args[0]} did not answer in {timeout}s")
     except OSError as e:
@@ -182,12 +183,15 @@ class _Helper:
                      "-v", f"{volume}:/dockliner/v" + (":ro" if read_only else ""), image, "x")
 
     def __enter__(self) -> str:
-        self.cid = _docker(*self.args).strip().splitlines()[-1]
+        jobs.check()
+        with jobs.shield("preparing the copy"):
+            self.cid = _docker(*self.args).strip().splitlines()[-1]
         return self.cid
 
     def __exit__(self, *exc) -> None:
         # -v removes only the unnamed volumes the image itself declares, never the one we mounted.
-        _docker("rm", "-f", "-v", self.cid, check=False)
+        with jobs.shield("tidying up"):
+            _docker("rm", "-f", "-v", self.cid, check=False)
 
 
 # ---------- files ----------
@@ -205,6 +209,7 @@ class _Guarded:
         self.path, self.f, self.since = path, open(path, "wb"), 0
 
     def write(self, data: bytes) -> int:
+        jobs.check()
         self.since += len(data)
         if self.since > 32 * 1024 * 1024:
             self.since = 0
@@ -476,6 +481,10 @@ class _Paused:
         return self
 
     def __exit__(self, *exc) -> None:
+        with jobs.shield("resuming the app"):
+            self._resume()
+
+    def _resume(self) -> None:
         stuck = []
         for cid in self.done:
             for _ in range(3):
@@ -520,7 +529,9 @@ def _save_volume(image: str, name: str, out: Path) -> None:
         with _Helper(image, name, True) as cid, tempfile.TemporaryFile() as err, gzip.GzipFile(fileobj=raw, mode="wb", compresslevel=1) as gz:
             p = subprocess.Popen(["docker", "cp", f"{cid}:/dockliner/v", "-"], stdout=subprocess.PIPE, stderr=err)
             try:
-                shutil.copyfileobj(p.stdout, gz, 1024 * 1024)
+                with jobs.stoppable(p):
+                    shutil.copyfileobj(p.stdout, gz, 1024 * 1024)
+                jobs.check()
             except BaseException:
                 p.kill()
                 raise
@@ -592,7 +603,7 @@ def watch(project, log: Log, ignore: Set[str] = frozenset()) -> Optional[str]:
                 log(f"[CHECK] {waiting[0]}; not waiting any longer")
                 return None
             return waiting[0]
-        time.sleep(POLL)
+        jobs.sleep(POLL)
 
 
 # ---------- one deploy ----------
@@ -719,11 +730,20 @@ class Guard:
         except (BackupError, OSError) as e:
             self.log(f"[BACKUP] warning: {e}")
 
+    def halt(self) -> None:
+        """Stop what a first deploy started, keeping its containers and data."""
+        try:
+            ids = [c["id"] for c in containers(self.p) if c["status"] in ("running", "restarting")]
+            if ids:
+                _docker("stop", *ids, check=False)
+        except BackupError as e:
+            self.log(f"[BACKUP] warning: {e}")
+
     def roll_back(self, reason: str, running: bool = False) -> str:
         """Put the previous version back. Data is left as it is; only when the previous
         version doesn't run with it either, the data from before the deploy is restored.
         running: the previous container itself was already put back."""
-        self.log(f"[ROLLBACK] the new version failed: {reason}")
+        self.log(f"[ROLLBACK] the new version is taken back: {reason}")
         if not self.was_running:
             return "There was no running version to go back to."
         try:
@@ -894,6 +914,7 @@ def restore(project, backup_id: str, log: Log) -> None:
     fresh.mkdir(parents=True)
     try:
         _extract(src / "data.tar.gz", fresh)
+        jobs.check()
         _extract(src / "code.tar.gz", fresh, set(meta["changed"]) | {MANIFEST})
         if folder.is_dir():
             st = folder.stat()
@@ -903,47 +924,51 @@ def restore(project, backup_id: str, log: Log) -> None:
     except Exception as e:
         _rmtree(fresh)
         raise BackupError(f"The files could not be unpacked ({e}); nothing was changed")
+    except jobs.Stopped:
+        _rmtree(fresh)
+        raise
 
     try:
-        log("[RESTORE] stopping the containers...")
-        if own and _has_compose(project):
-            _compose(project, "down", check=False)
-        left = [c["id"] for c in containers(project)]
-        if left:
-            _docker("rm", "-f", *left)
-        if folder.exists():
-            folder.rename(old)
-        fresh.rename(folder)
-        project_mode = meta["mode"]
-        image = _any_image(i["id"] for i in meta["release"]["images"]) if meta["volumes"] else ""
-        later = []
-        for v in meta["volumes"]:
-            if v["anonymous"] and project_mode == "compose":
-                later.append(v)  # Compose gives these a new name: filled once the containers exist
-                continue
-            log(f"[RESTORE] volume {v['name']}...")
-            if _docker("volume", "ls", "-q", "--filter", f"name=^{re.escape(v['name'])}$").split():
-                _docker("volume", "rm", v["name"])
-            labels = [x for k, val in (v["labels"] or {}).items() for x in ("--label", f"{k}={val}")]
-            _docker("volume", "create", *labels, v["name"])
-            _fill_volume(image, v["name"], src / v["file"])
-        apply_release(project, meta["release"], keep=False)
-        have = _retag(meta["release"]["images"])
-        if later and _has_compose(project):
-            _compose(project, "up", "--no-start", *([] if have else ["--build"]), timeout=1800)
-            now = containers(project)
-            for v in later:
-                name = next((m["name"] for c in now if c["service"] == v["service"] for m in c["mounts"]
-                             if m["type"] == "volume" and m["dest"] == v["dest"]), None)
-                if name:
-                    _fill_volume(image, name, src / v["file"])
-        problem = None
-        if meta["was_running"]:
-            log("[RESTORE] starting the containers...")
-            run_containers(project, log, build=not have, mounts=meta["mounts"])
-            problem = watch(project, log)
-        _rmtree(old)
-        _rmtree(base / "pending")
+        with jobs.shield("finishing the restore, because half a restore would damage the data"):
+            log("[RESTORE] stopping the containers...")
+            if own and _has_compose(project):
+                _compose(project, "down", check=False)
+            left = [c["id"] for c in containers(project)]
+            if left:
+                _docker("rm", "-f", *left)
+            if folder.exists():
+                folder.rename(old)
+            fresh.rename(folder)
+            project_mode = meta["mode"]
+            image = _any_image(i["id"] for i in meta["release"]["images"]) if meta["volumes"] else ""
+            later = []
+            for v in meta["volumes"]:
+                if v["anonymous"] and project_mode == "compose":
+                    later.append(v)  # Compose gives these a new name: filled once the containers exist
+                    continue
+                log(f"[RESTORE] volume {v['name']}...")
+                if _docker("volume", "ls", "-q", "--filter", f"name=^{re.escape(v['name'])}$").split():
+                    _docker("volume", "rm", v["name"])
+                labels = [x for k, val in (v["labels"] or {}).items() for x in ("--label", f"{k}={val}")]
+                _docker("volume", "create", *labels, v["name"])
+                _fill_volume(image, v["name"], src / v["file"])
+            apply_release(project, meta["release"], keep=False)
+            have = _retag(meta["release"]["images"])
+            if later and _has_compose(project):
+                _compose(project, "up", "--no-start", *([] if have else ["--build"]), timeout=1800)
+                now = containers(project)
+                for v in later:
+                    name = next((m["name"] for c in now if c["service"] == v["service"] for m in c["mounts"]
+                                 if m["type"] == "volume" and m["dest"] == v["dest"]), None)
+                    if name:
+                        _fill_volume(image, name, src / v["file"])
+            problem = None
+            if meta["was_running"]:
+                log("[RESTORE] starting the containers...")
+                run_containers(project, log, build=not have, mounts=meta["mounts"])
+                problem = watch(project, log)
+            _rmtree(old)
+            _rmtree(base / "pending")
     except (BackupError, OSError) as e:
         if not folder.exists() and old.exists():
             old.rename(folder)
@@ -970,6 +995,9 @@ def operation(project, op_key: str, what: str, *args) -> None:
             status("success", f"[BACKUP] {bid} is ready")
     except (BackupError, OSError) as e:
         status("error", f"[{what.upper()}] {e}")
+    except jobs.Stopped as stop:
+        stop.note = "Nothing was changed." if what == "restore" else "The unfinished backup was removed; the app goes on."
+        raise
     except Exception as e:
         status("error", f"[{what.upper()}] failed: {type(e).__name__}: {e}")
 

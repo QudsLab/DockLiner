@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Optional, Callable, Dict, Any
 from urllib.parse import urlparse
 from app.core.config import settings
+from app.services import jobs
 from app.services.dockliner_service import DockLinerService
 from app.services.github_download_service import GitHubDownloadService
 from app.models.project import Deployment, Download, AccessToken, OperationLog
@@ -64,30 +65,21 @@ def _deploy_state_file() -> Path:
 # One build/deploy/update/pull per project at a time. Two at once (Projects list +
 # project page, two tabs, a double click) would race on the same files and on
 # `docker compose up`, leaving half-recreated containers behind.
-_ACTIVE_LOCK = threading.Lock()
-_ACTIVE: Dict[int, str] = {}
+_ACTIVE = jobs._jobs
 
 
-def claim_project(pid: int, what: str) -> Optional[str]:
+def claim_project(pid: int, what: str, op_type: str = "", op_key: str = "") -> Optional[str]:
     """Reserve the project; returns what is already running if it is busy."""
-    with _ACTIVE_LOCK:
-        if pid in _ACTIVE:
-            return _ACTIVE[pid]
-        _ACTIVE[pid] = what
-        return None
+    return jobs.claim(pid, what, op_type, op_key, pid)
 
 
 def release_project(pid: int) -> None:
-    with _ACTIVE_LOCK:
-        _ACTIVE.pop(pid, None)
+    jobs.release(pid)
 
 
 def run_claimed(pid: int, fn, *args) -> None:
     """Thread target: run fn(*args) and free the project afterwards, whatever happens."""
-    try:
-        fn(*args)
-    finally:
-        release_project(pid)
+    jobs.do(pid, fn, *args)
 
 
 class DeployService:
@@ -264,8 +256,8 @@ class DeployService:
         env = envs[0]
 
         def git(*args, cwd=None, timeout=600):
-            r = subprocess.run(["git", *args], cwd=str(cwd or gdir), env=env, capture_output=True,
-                               text=True, encoding="utf-8", errors="replace", timeout=timeout)
+            r = jobs.run(["git", *args], cwd=str(cwd or gdir), env=env, capture_output=True,
+                         text=True, encoding="utf-8", errors="replace", timeout=timeout)
             if r.returncode != 0:
                 raise RuntimeError((r.stderr or r.stdout).strip().splitlines()[-1] if (r.stderr or r.stdout).strip() else f"git {args[0]} failed")
             return r.stdout.strip()
@@ -288,18 +280,28 @@ class DeployService:
             gdir.parent.mkdir(parents=True, exist_ok=True)
             DeployService._remove_tree(gdir)
             say(f"[PULL] first run: shallow clone of {owner}/{repo}@{ref}")
-            git_network("clone", "--depth", "1", "--branch", ref, "--single-branch",
-                        f"https://github.com/{owner}/{repo}.git", str(gdir), cwd=gdir.parent)
+            try:
+                git_network("clone", "--depth", "1", "--branch", ref, "--single-branch",
+                            f"https://github.com/{owner}/{repo}.git", str(gdir), cwd=gdir.parent)
+            except jobs.Stopped:
+                DeployService._remove_tree(gdir)  # half a clone can't be fetched into later
+                raise
             new = git("rev-parse", "HEAD")
             old = ""
         else:
             old = git("rev-parse", "HEAD")
             say(f"[PULL] git fetch {ref} (downloads only what changed)")
-            git_network("fetch", "--depth", "1", "--force", "origin", ref)
-            new = git("rev-parse", "FETCH_HEAD")
-            if new != old:
-                git("reset", "--hard", "FETCH_HEAD")
-                git("clean", "-fdxq")
+            try:
+                git_network("fetch", "--depth", "1", "--force", "origin", ref)
+            except jobs.Stopped:
+                for lock in (gdir / ".git").glob("*.lock"):  # would make the next fetch fail
+                    lock.unlink(missing_ok=True)
+                raise
+            with jobs.shield("updating the source files"):
+                new = git("rev-parse", "FETCH_HEAD")
+                if new != old:
+                    git("reset", "--hard", "FETCH_HEAD")
+                    git("clean", "-fdxq")
         subject = git("log", "-1", "--format=%s")
         if old and old == new:
             say(f"[PULL] already at the latest commit {new[:7]} ({subject})")
@@ -333,7 +335,7 @@ class DeployService:
                 head = lambda: subprocess.run(["git", "rev-parse", "HEAD"], cwd=str(src), capture_output=True, text=True).stdout.strip()
                 before = head()
                 say("$ git pull --ff-only")
-                r = subprocess.run(["git", "pull", "--ff-only"], cwd=str(src), capture_output=True, text=True, timeout=180)
+                r = jobs.run(["git", "pull", "--ff-only"], cwd=str(src), capture_output=True, text=True, timeout=180)
                 for line in (r.stdout + r.stderr).splitlines():
                     if line.strip():
                         say(line)
@@ -464,7 +466,9 @@ class DeployService:
 
         if not src.exists():
             raise RuntimeError(f"source missing: {src}")
-        return DeployService._mirror(src, deploy_path)
+        jobs.check()
+        with jobs.shield("copying the source files"):  # half a copy would mix two versions
+            return DeployService._mirror(src, deploy_path)
 
     @staticmethod
     def _persist_edited_files(project) -> None:
@@ -604,17 +608,23 @@ class DeployService:
                 db.commit()
             finally:
                 db.close()
+        job = jobs.current()
+        if job:
+            job.log_status, job.op_type, job.op_key = _log_status, op_type, op_key
         return _log_line, _log_status
 
     @staticmethod
     def _run_with_stream(cmd: list, cwd: str, log_line: Callable[[str], None]) -> int:
-        process = subprocess.Popen(cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace")
-        for raw in process.stdout:
-            for line in raw.rstrip("\n").split("\r"):
-                if line:
-                    log_line(line)
-        process.wait()
-        return process.returncode
+        return jobs.stream(cmd, cwd, log_line)
+
+    @staticmethod
+    def _tidy(guard, stop: jobs.Stopped) -> None:
+        """The user stopped a deploy. Unless that was dealt with where it happened, nothing was replaced yet."""
+        if not stop.tidy:
+            with jobs.shield("tidying up"):
+                if guard:
+                    guard.cancel()
+            stop.note, stop.tidy = "Nothing was replaced; the app keeps running the version it had.", True
 
     @staticmethod
     def build_stream(project, op_key: str, token: Optional[str] = None):
@@ -662,12 +672,16 @@ class DeployService:
                 log_status("error", "[BUILD] failed")
                 return
             log_status("success", "[BUILD] done")
+        except jobs.Stopped as stop:
+            stop.note = "The app keeps running the version it had."
+            raise
         except Exception as e:
             log_status("error", f"[BUILD] unhandled exception: {type(e).__name__}: {e}")
 
     @staticmethod
     def quick_deploy_stream(project, op_key: str, token: Optional[str] = None):
         log_line, log_status = DeployService._make_logger(project.id, "deploy", op_key)
+        guard = None
         try:
             from app.services.backup_service import Guard
             guard = Guard(project, log_line)
@@ -687,6 +701,9 @@ class DeployService:
             from app.services.project_status_service import ProjectStatusService
             ProjectStatusService.record_deployed(project)
             log_status("success", "[DEPLOY] done")
+        except jobs.Stopped as stop:
+            DeployService._tidy(guard, stop)
+            raise
         except Exception as e:
             log_status("error", f"[DEPLOY] unhandled exception: {type(e).__name__}: {e}")
 
@@ -732,7 +749,7 @@ class DeployService:
             return None
         try:
             if method == "compose":
-                r = subprocess.run(["docker", "compose", "-f", str(project.compose_file or "compose.yml"), "ps", "-q", "--status", "running"],
+                r = jobs.run(["docker", "compose", "-f", str(project.compose_file or "compose.yml"), "ps", "-q", "--status", "running"],
                                    cwd=str(project.deploy_path), capture_output=True, text=True, timeout=30)
             else:
                 r = subprocess.run(["docker", "ps", "-q", "--filter", f"name=^{project.name}$", "--filter", "status=running"],
@@ -806,22 +823,39 @@ class DeployService:
         except (BackupError, OSError) as e:
             guard.cancel()
             return f"backup failed: {e}. Nothing was replaced; the previous version is still in place"
-        had_old = False
+        had_old = stopped = False
+        rc = 1
         if method == "compose":
             cmd = ["docker", "compose", "-f", str(project.compose_file or "compose.yml"), "up", "-d", "--remove-orphans"]
-            rc = DeployService._run_with_stream(cmd + (["--force-recreate"] if force else []), cwd, log_line)
+            try:
+                rc = DeployService._run_with_stream(cmd + (["--force-recreate"] if force else []), cwd, log_line)
+            except jobs.Stopped:
+                stopped = True
         else:
-            rc, had_old = DeployService._swap_container(str(project.name), cwd, log_line)
+            jobs.check()
+            with jobs.shield("exchanging the container"):
+                rc, had_old = DeployService._swap_container(str(project.name), cwd, log_line)
         try:
-            reason = "the containers could not be started" if rc != 0 else watch(project, log_line, guard.tolerate)
+            reason = "it was stopped" if stopped else "the containers could not be started" if rc != 0 else watch(project, log_line, guard.tolerate)
         except BackupError as e:  # Docker stopped answering: don't guess, change nothing more
             return f"the new version was started, but could not be checked: {e}"
+        except jobs.Stopped:
+            reason, stopped = "it was stopped", True
         if reason:
-            back = had_old and DeployService._swap_back(str(project.name))
-            return f"{reason}. {guard.roll_back(reason, running=back)}"
-        if had_old:
-            subprocess.run(["docker", "rm", "-f", f"{project.name}-previous"], capture_output=True, timeout=120)
-        guard.done()
+            with jobs.shield("putting the previous version back"):
+                if stopped and not guard.was_running:
+                    guard.halt()
+                    text = "No version ran before this one, so the containers it started were stopped."
+                else:
+                    back = had_old and DeployService._swap_back(str(project.name))
+                    text = guard.roll_back(reason, running=back)
+            if stopped:
+                raise jobs.Stopped(text, tidy=True)
+            return f"{reason}. {text}"
+        with jobs.shield("finishing"):  # the new version runs: too late to stop
+            if had_old:
+                subprocess.run(["docker", "rm", "-f", f"{project.name}-previous"], capture_output=True, timeout=120)
+            guard.done()
         return None
 
     @staticmethod
@@ -834,9 +868,15 @@ class DeployService:
         except (BackupError, OSError) as e:
             guard.cancel()
             return f"backup failed: {e}. Nothing was run"
-        if not run():
+        saved = f" Data from before is in backup {guard.backup_id}." if guard.backup_id else ""
+        try:
+            worked = run()
+        except jobs.Stopped:
+            raise jobs.Stopped("A command was cut short; what it already did stays." + saved, tidy=True)
+        if not worked:
             return "a command failed." + (f" Data from before is in backup {guard.backup_id}" if guard.backup_id else "")
-        guard.done()
+        with jobs.shield("finishing"):
+            guard.done()
         return None
 
     @staticmethod
@@ -849,6 +889,7 @@ class DeployService:
         """
         project = DeployService._own_copy(project)
         log_line, log_status = DeployService._make_logger(project.id, "update", op_key)
+        guard = None
         try:
             from app.services.backup_service import Guard, set_fields
             guard = Guard(project, log_line, backup)
@@ -916,6 +957,9 @@ class DeployService:
             ProjectStatusService.record_deployed(project)
             DeployService.remember_deployed(project)
             log_status("success", "[UPDATE] done, running the latest version")
+        except jobs.Stopped as stop:
+            DeployService._tidy(guard, stop)
+            raise
         except Exception as e:
             log_status("error", f"[UPDATE] unhandled exception: {type(e).__name__}: {e}")
 

@@ -2,6 +2,13 @@
 {% block title %}Settings — DockLiner{% endblock %}
 {% block content %}
 <!-- Desktop: all sections visible. Mobile: home view visible, sheet opens from bottom nav. -->
+<style>
+@media (min-width:1300px){  /* cards flow into two columns, so none leaves a hole beside it */
+  .layout{column-count:2;column-gap:24px}
+  .settings-home{column-span:all}
+  .settings-view{break-inside:avoid;margin:0 0 24px !important}
+}
+</style>
 <div class="settings-home">
   <h1 class="hero-title">Settings</h1>
   <p class="section-subtitle">All settings on one page.</p>
@@ -75,7 +82,7 @@
       </div>
     </div>
 
-    <div class="grid grid-2" style="max-width:720px;">
+    <div class="grid grid-2">
       <div class="form-col">
         <label>Interface font</label>
         <select class="input" id="uiFont" onchange="saveAppearance()">

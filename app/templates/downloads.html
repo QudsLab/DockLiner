@@ -165,6 +165,7 @@ function renderCard(el, d){
       buttons += ` <span class="tag">${tags}</span>`;
     }
   }
+  if(d.status==='downloading' || d.status==='pending') buttons += `<button class="btn btn-danger btn-sm" onclick="DLJobs.stop('download-${d.id}')">Stop</button>`;
   const deleteTarget = isUntracked(d) ? (d.folder_name||d.repo||'') : d.id;
   const deleteLabel = isUntracked(d) ? 'Remove folder' : 'Delete';
   const safeTarget = escapeHtml(deleteTarget);

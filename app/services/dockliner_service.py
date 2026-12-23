@@ -6,6 +6,7 @@ import subprocess
 from pathlib import Path
 from typing import List, Dict, Any, Optional
 from datetime import datetime
+from app.services import jobs
 from app.core.config import settings
 from app.services.file_scanner import scan_downloaded_repo
 from app.services.docker_service import DockerService
@@ -90,7 +91,7 @@ class DockLinerService:
             return subprocess.CompletedProcess(args=cmd, returncode=1, stdout="", stderr=msg)
         resolved = [exe if c == "docker" else c for c in cmd]
         try:
-            r = subprocess.run(resolved, capture_output=True, text=True, cwd=cwd, timeout=timeout, check=False)
+            r = jobs.run(resolved, capture_output=True, text=True, cwd=cwd, timeout=timeout)
         except Exception as e:
             msg = str(e)
             cls._log("docker", f"{' '.join(cmd)}: exception", "error", msg)
@@ -336,7 +337,7 @@ class DockLinerService:
     def compose_up_stream(cls, project, op_key: str, compose_file: Optional[str] = None, *, down_first: bool = False):
         """Run docker compose up -d streaming lines to OperationLog."""
         from app.services.deploy_service import DeployService
-        log_line, log_status = DeployService._make_logger(project.id, "start", op_key)
+        log_line, log_status = DeployService._make_logger(project.id, "restart" if down_first else "start", op_key)
         try:
             project_path = str(project.deploy_path)
             if down_first:
@@ -368,6 +369,10 @@ class DockLinerService:
                 pass
             DockerService.clear_cache()
             log_status("success", "start complete")
+        except jobs.Stopped as stop:
+            DockerService.clear_cache()
+            stop.note = "The app may be down or only partly started; press Start to bring it up."
+            raise
         except Exception as e:
             log_status("error", f"start failed: {type(e).__name__}: {e}")
 
@@ -384,6 +389,10 @@ class DockLinerService:
                 log_status("error", f"docker compose down exited {rc}")
             else:
                 log_status("success", "containers stopped")
+        except jobs.Stopped as stop:
+            DockerService.clear_cache()
+            stop.note = "Some containers may still be running."
+            raise
             DockerService.clear_cache()
         except Exception as e:
             log_status("error", f"stop failed: {type(e).__name__}: {e}")

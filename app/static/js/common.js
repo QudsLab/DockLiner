@@ -1,21 +1,39 @@
 /* DockLiner shared client helpers.
  *
- * - showToast(): stacked toasts that stay clear of the mobile bottom nav.
+ * - showToast(): notifications at the top middle, each with a close button.
+ * - DLJobs: what is running now, and stopping it after a confirmation.
  * - softRefresh(): re-fetches the current page and swaps only the elements
  *   marked [data-live][id], so state updates never flash the whole page.
  * - autoRefresh(): runs softRefresh on an interval while the tab is visible.
  * - DLUpdate: DockLiner self-update (check, apply, wait for restart).
  */
 
+const TOAST_LOG = 'dl-notifications';
+/* Notifications shown in this browser, newest first; the Logs page lists them. */
+function shownToasts(){
+  try{ return JSON.parse(localStorage.getItem(TOAST_LOG)) || []; }catch(e){ return []; }
+}
 function showToast(message, type='success') {
   const stack = document.getElementById('toastStack') || (() => {
     const s = document.createElement('div'); s.id='toastStack'; s.className='toast-stack';
     s.setAttribute('role','status'); s.setAttribute('aria-live','polite');
     document.body.appendChild(s); return s;
   })();
-  const t = document.createElement('div'); t.className='toast '+type; t.textContent=message;
+  try{ localStorage.setItem(TOAST_LOG, JSON.stringify([{at:new Date().toISOString(), level:type, title:String(message)}, ...shownToasts()].slice(0, 300))); }catch(e){}
+  const t = document.createElement('div'); t.className='toast '+type;
+  const text = document.createElement('span'); text.textContent = message;
+  const x = document.createElement('button'); x.type='button'; x.className='toast-close'; x.setAttribute('aria-label','Close notification'); x.textContent='\u00d7';
+  t.append(text, x);
+  let timer = null;
+  const close = () => { clearTimeout(timer); t.classList.add('toast-out'); setTimeout(() => t.remove(), 200); };
+  // An error stays until it is closed; the others wait while the pointer is on them.
+  const wait = () => { if(type !== 'error') timer = setTimeout(close, type === 'warn' ? 9000 : 5000); };
+  x.onclick = close;
+  t.onmouseenter = () => clearTimeout(timer);
+  t.onmouseleave = () => { clearTimeout(timer); wait(); };
+  while(stack.children.length >= 4) stack.firstElementChild.remove();
   stack.appendChild(t);
-  setTimeout(() => { t.classList.add('toast-out'); setTimeout(() => t.remove(), 250); }, 3800);
+  wait();
 }
 
 function humanSize(bytes){
@@ -175,6 +193,72 @@ function watchOperation(pid, opKey, onLine){
   });
 }
 
+/* ---------- Running work: always visible, with a Stop button ---------- */
+
+const DLJobs = (() => {
+  let jobs = [], bar = null, loading = null;
+
+  function age(iso){
+    const s = Math.max(0, Math.round((Date.now() - new Date(iso)) / 1000));
+    return s < 60 ? s + 's' : Math.floor(s / 60) + 'm ' + (s % 60) + 's';
+  }
+  function draw(){
+    if(!bar){
+      bar = document.createElement('div'); bar.id = 'jobsBar'; bar.className = 'jobs-bar';
+      bar.setAttribute('role', 'region'); bar.setAttribute('aria-label', 'Running now');
+      bar.addEventListener('click', e => { const b = e.target.closest('[data-stop]'); if(b) ask(jobs.find(j => j.id === b.dataset.stop)); });
+      document.body.appendChild(bar);
+    }
+    bar.hidden = !jobs.length;
+    const h = escapeHtml;
+    bar.innerHTML = jobs.map(j => `<div class="job-row"><span class="job-dot"></span>
+      <div class="job-text"><strong>${h(j.what)}${j.project && !j.what.includes(j.project) ? ' of ' + h(j.project) : ''}</strong>
+      <span>${j.stopping ? 'Stopping' + (j.waiting_for ? ': ' + h(j.waiting_for) + ' first' : '...') : 'Running for ' + age(j.started_at)}</span></div>
+      ${j.project_id && location.pathname !== '/projects/' + j.project_id ? `<a class="btn btn-secondary btn-xs" href="/projects/${j.project_id}">Open</a>` : ''}
+      ${j.stoppable ? `<button type="button" class="btn btn-danger btn-xs" data-stop="${h(j.id)}" ${j.stopping ? 'disabled' : ''}>Stop</button>` : ''}</div>`).join('');
+  }
+  function load(){
+    return loading = loading || (async () => {
+      try{
+        const r = await fetch('/api/overview/jobs', {cache:'no-store'});
+        if(r.ok && !r.redirected) jobs = (await r.json()).jobs;
+      }catch(e){}
+      loading = null;
+      draw();
+      document.dispatchEvent(new CustomEvent('dl:jobs', {detail: jobs}));
+      return jobs;
+    })();
+  }
+  /* Ask first, then stop. */
+  function ask(job){
+    if(!job) return showToast('This is not running any more', 'warn');
+    showConfirmModal('Stop this?', job.what + (job.project ? ' of ' + job.project : '') + ' is running. ' + job.effect, 'Yes, stop it', 'btn-danger', async () => {
+      const r = await fetch('/api/overview/jobs/' + encodeURIComponent(job.id) + '/stop', {method:'POST'});
+      const d = await r.json().catch(() => ({}));
+      if(r.ok) showToast('Stopping ' + job.what.toLowerCase() + '...', 'warn');
+      else showToast(d.detail || 'Could not stop it', 'error');
+      load();
+    }, 'Keep it running');
+  }
+  /* The job of an operation key, or else of a project. */
+  async function stop(opKey, pid){
+    const now = await load();
+    ask(now.find(j => opKey && j.op_key === opKey) || now.find(j => pid && j.project_id === pid));
+  }
+  if(location.pathname !== '/login') window.addEventListener('load', () => {
+    load();
+    autoRefresh(3000, load);
+    // Work started from this page shows up at once.
+    const plain = window.fetch;
+    window.fetch = (url, o) => {
+      const answer = plain(url, o);
+      if(o && /^(POST|DELETE)$/i.test(o.method || '') && !/jobs|error-log/.test(String(url))) setTimeout(load, 400);
+      return answer;
+    };
+  });
+  return {load, ask, stop, all: () => jobs};
+})();
+
 /* ---------- DockLiner self update ---------- */
 
 const DLUpdate = (() => {
@@ -311,9 +395,13 @@ const DLUpdate = (() => {
   }
 
   async function run(){
+    try{ await follow(); } finally { $('upd-stop').hidden = true; }
+  }
+  async function follow(){
     const runBtn = $('upd-run'), closeBtn = $('upd-close');
     runBtn.disabled = true; closeBtn.disabled = true;
     $('upd-progress').hidden = false;
+    $('upd-stop').hidden = false;
     setStep('Starting update...');
     let bootId = null;
     try{
@@ -342,7 +430,7 @@ const DLUpdate = (() => {
         setStep('Already up to date.', 'ok'); $('upd-progress').hidden = true; closeBtn.disabled = false; runBtn.hidden = true;
         return;
       }
-      if(st.state === 'restarting' || st.state === 'applied'){ setStep('Applying update...'); break; }
+      if(st.state === 'restarting' || st.state === 'applied'){ $('upd-stop').hidden = true; setStep('Applying update...'); break; }
       setStep((st.log && st.log.length ? st.log[st.log.length-1].replace(/^\S+\s/, '') : 'Working...'));
     }
 
