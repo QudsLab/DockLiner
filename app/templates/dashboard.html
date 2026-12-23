@@ -6,9 +6,6 @@
   .dash-pair{display:grid;gap:16px;margin-bottom:16px}
   .dash-pair .dash-section{margin:0}
   @media (min-width:1300px){ .dash-pair{grid-template-columns:repeat(3,minmax(0,1fr))} .dash-pair .dash-grid{grid-template-columns:1fr 1fr} .dash-pair .dash-grid-3{grid-template-columns:1fr} .dash-pair .dash-grid-3 .dash-card{min-height:0} }
-  .dash-hero{margin-bottom:18px}
-  .dash-hero h1{margin:0;font-size:2.4rem;font-weight:700}
-  .dash-hero p{margin:4px 0 0;color:var(--muted);font-size:.95rem}
   .dash-section{background:var(--surface-card);border:1px solid rgba(255,255,255,.06);border-radius:var(--radius-lg);padding:18px;margin-bottom:16px}
   .dash-section h2{margin:0 0 14px;font-size:1.15rem;font-weight:700;color:var(--ink)}
   .dash-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:12px}
@@ -66,7 +63,6 @@
   @media (max-width:900px){
     .dash-grid{grid-template-columns:repeat(2,1fr)}
     .dash-grid-3{grid-template-columns:1fr}
-    .dash-hero h1{font-size:1.9rem}
   }
   @media (max-width:520px){
     .dash-grid{grid-template-columns:repeat(2,1fr);gap:8px}
@@ -78,11 +74,7 @@
 </style>
 
 <div class="dash-wrap">
-  <div class="dash-hero">
-    <h1>Dashboard</h1>
-    <p>Server resources, projects, containers and images.</p>
-  </div>
-
+  <h1 class="sr-only">Dashboard</h1>
   <section class="dash-section" id="monitor">
     <h2>Resource monitor</h2>
     <div class="now-grid">

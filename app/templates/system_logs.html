@@ -2,7 +2,7 @@
 {% block title %}Logs — DockLiner{% endblock %}
 {% block content %}
 <style>
-.log-tabs{display:flex;gap:4px;border-bottom:1px solid var(--hairline);margin:16px 0 14px;overflow-x:auto;scrollbar-width:none}
+.log-tabs{display:flex;gap:4px;border-bottom:1px solid var(--hairline);margin:0 0 14px;overflow-x:auto;scrollbar-width:none}
 .log-tabs button{border:0;border-bottom:3px solid transparent;background:none;color:var(--body);font:inherit;font-size:14px;padding:10px 14px;cursor:pointer;white-space:nowrap}
 .log-tabs button:hover{color:var(--ink)}
 .log-tabs button[aria-selected="true"]{color:var(--ink);font-weight:600;border-bottom-color:var(--primary)}
@@ -35,7 +35,7 @@
 }
 </style>
 
-<h1 class="hero-title" style="margin:0;">Logs</h1>
+<h1 class="sr-only">Logs</h1>
 <div class="log-tabs" role="tablist" id="logTabs"></div>
 <p class="log-help" id="logHelp"></p>
 <div class="log-tools">

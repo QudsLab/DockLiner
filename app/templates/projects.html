@@ -1,11 +1,10 @@
 {% extends "base.html" %}
 {% block title %}Projects — DockLiner{% endblock %}
 {% block content %}
-<div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;flex-wrap:wrap;gap:8px;">
-  <h1 class="hero-title" style="margin:0;">Projects</h1>
+<h1 class="sr-only">Projects</h1>
+<div style="display:flex;justify-content:flex-end;margin-bottom:12px;">
   <a class="btn btn-primary has-icon" href="/projects/add"><svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg> Add Project</a>
 </div>
-<p class="section-subtitle">Manage your deployments.</p>
 
 <div class="card projects-list-card" id="projectList"></div>
 <template id="noProjects">
