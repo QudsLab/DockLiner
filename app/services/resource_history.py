@@ -191,6 +191,82 @@ def _watch_containers() -> None:
             pass
 
 
+# ---------- containers right now ----------
+
+WATCHED_FOR = 15  # seconds after the last question that `docker stats` keeps running
+
+_now: Dict[str, Dict[str, Any]] = {}
+_asked = 0.0
+_heard = 0.0
+_turn = 0  # docker names every running container once in a turn
+_following: Optional[subprocess.Popen] = None
+_follow_lock = threading.Lock()
+
+
+def _note(line: str) -> None:
+    """One line of a running `docker stats`: about one a second for each container."""
+    global _heard, _turn
+    start = line.find("{")  # each round begins with codes that clear a terminal
+    if start < 0:
+        return
+    try:
+        s = json.loads(line[start:line.rindex("}") + 1])
+    except ValueError:
+        return
+    name = s.get("Name")
+    if not name or name == "--":
+        return
+    _heard = time.monotonic()
+    if name in _now and _now[name]["turn"] == _turn:
+        _turn += 1
+    cpu = _percent(s.get("CPUPerc"))
+    used, limit = ([to_bytes(x) for x in str(s.get("MemUsage") or "").split("/")] + [None, None])[:2]
+    _now[name] = {"cpu": None if cpu is None else round(cpu / (psutil.cpu_count() or 1), 2), "ram": used, "ram_limit": limit, "turn": _turn}
+
+
+def _follow(p: subprocess.Popen) -> None:
+    global _following
+    try:
+        for line in p.stdout:
+            _note(line)
+            if time.monotonic() - _asked > WATCHED_FOR:
+                break
+    except (OSError, ValueError):
+        pass
+    finally:
+        p.kill()
+        p.stdout.close()
+        p.wait()
+        with _follow_lock:
+            if _following is p:
+                _following = None
+
+
+def containers_now() -> Dict[str, Any]:
+    """What each running container uses now. Docker is only followed while somebody looks."""
+    global _asked, _heard, _following
+    now = time.monotonic()
+    with _follow_lock:
+        _asked = now
+        if _following and now - _heard > WATCHED_FOR:  # it stopped talking, or nothing runs
+            _following.kill()
+            _following = None
+        docker = shutil.which("docker")
+        if not _following and docker:
+            _heard = now
+            try:
+                _following = subprocess.Popen([docker, "stats", "--format", "{{json .}}"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                              stdin=subprocess.DEVNULL, text=True, encoding="utf-8", errors="replace")
+                threading.Thread(target=_follow, args=(_following,), name="follow_containers", daemon=True).start()
+            except OSError:
+                _following = None
+    for name, c in list(_now.items()):
+        if _turn - c["turn"] > 2 or now - _heard > 10:  # gone, or Docker says nothing any more
+            _now.pop(name, None)
+    return {"ram_total": psutil.virtual_memory().total,
+            "containers": {n: {k: c[k] for k in ("cpu", "ram", "ram_limit")} for n, c in list(_now.items())}}
+
+
 def start() -> None:
     if not _started.acquire(blocking=False):
         return

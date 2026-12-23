@@ -134,6 +134,11 @@ def resources_live():
     return resource_history.live()
 
 
+@router.get("/resources/containers")
+def resources_containers():
+    return resource_history.containers_now()
+
+
 @router.get("/resources")
 def resources(range: str = "24h", container: str = ""):
     if range not in resource_history.RANGES:

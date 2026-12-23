@@ -2,10 +2,6 @@
 {% block title %}Projects — DockLiner{% endblock %}
 {% block content %}
 <h1 class="sr-only">Projects</h1>
-<div style="display:flex;justify-content:flex-end;margin-bottom:12px;">
-  <a class="btn btn-primary has-icon" href="/projects/add"><svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg> Add Project</a>
-</div>
-
 <div class="card projects-list-card" id="projectList"></div>
 <template id="noProjects">
   <div style="text-align:center;padding:48px 20px;">
@@ -20,6 +16,7 @@
 <style>
 .row-actions{white-space:nowrap}
 .row-actions .btn{gap:4px}
+.projects-table .add-cell .btn{color:var(--on-primary);text-transform:none;letter-spacing:0}
 .projects-table td{vertical-align:middle}
 .projects-table td[data-label="Repo"]{max-width:min(420px,28vw);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:var(--font-mono);font-size:12px;color:var(--muted)}
 .project-card-actions .btn-icon-only{flex:0 0 48px}
@@ -57,7 +54,7 @@ function drawProjects(items){
   const pills = p => `<span class="status-pill status-${h(p.status)}">${h(p.status)}</span> <span class="status-pill status-${h(p.build_status)}">${h(p.build_status)}</span>`;
   const update = (p, cls, size) => `<button class="btn btn-secondary ${cls}" data-update-pid="${p.id}" data-name="${h(p.name)}" ${p.locked ? 'disabled data-locked title="Locked"' : 'title="Pull latest source, rebuild and restart"'}><span class="material-symbols-outlined" style="font-size:${size}px">sync</span><span>Update</span></button>`;
   projectList.innerHTML = `<table class="table projects-table">
-    <thead><tr><th>Name</th><th>Repo</th><th>Branch</th><th>Status</th><th>Actions</th></tr></thead>
+    <thead><tr><th>Name</th><th>Repo</th><th>Branch</th><th>Status</th><th class="add-cell"><a class="btn btn-primary btn-xs" href="/projects/add">+ Add Project</a></th></tr></thead>
     <tbody>${items.map(p => `<tr class="project-row" data-pid="${p.id}">
       <td data-label="Name"><strong>${h(p.name)}</strong><br><span class="tag">${h(p.labels || 'no-label')}</span></td>
       <td data-label="Repo">${h(p.repo || '-')}</td>
@@ -68,7 +65,7 @@ function drawProjects(items){
         ${update(p, 'btn-xs', 15)}
         <button class="btn btn-danger btn-xs" data-delete-pid="${p.id}" data-name="${h(p.name)}">Delete</button>
       </td></tr>`).join('')}</tbody></table>
-  <div class="project-cards">${items.map(p => `<div class="project-card" data-pid="${p.id}">
+  <div class="project-cards"><a class="btn btn-primary" href="/projects/add">+ Add Project</a>${items.map(p => `<div class="project-card" data-pid="${p.id}">
     <div class="project-card-header">
       <div class="project-card-name"><span class="label">NAME</span><span class="value name">${h(p.name)}</span></div>
       <span class="project-card-badge">${h(p.labels || 'no-label')}</span>

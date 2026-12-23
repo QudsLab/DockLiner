@@ -51,11 +51,20 @@
   .monitor-h3{margin:20px 0 8px;font-size:1rem;color:var(--ink)}
   .monitor-scroll{overflow-x:auto} .monitor-scroll.tall{max-height:420px;overflow:auto;margin-top:8px}
   .monitor-table td,.monitor-table th{white-space:nowrap;font-size:13px}
-  .link-btn{border:0;background:none;padding:4px 0;color:var(--ink);font:inherit;text-decoration:underline;text-underline-offset:3px;cursor:pointer}
+  .boxes{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:10px}
+  .boxes > p{grid-column:1/-1}
+  .box{display:flex;flex-direction:column;min-width:0;text-align:left;padding:10px 12px;border:1px solid var(--hairline);border-radius:var(--radius-md);background:rgba(127,127,127,.06);color:var(--body);font:inherit;font-size:12px;cursor:pointer}
+  .box:hover{border-color:var(--primary)} .box:focus-visible{outline:2px solid var(--primary);outline-offset:2px}
+  .box-name{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px;font-weight:700;color:var(--ink)}
+  .box-line{display:flex;justify-content:space-between;gap:8px;margin-top:8px} .box-line strong{color:var(--ink);white-space:nowrap}
+  .box .meter{display:block;height:4px;margin-top:4px}
+  .box-note{display:block;margin-top:8px;color:var(--muted);font-size:11px}
+  .box.is-off{order:1}
+  .box.is-off .box-name,.box.is-off strong{color:var(--muted)}
   #monitorTable{margin-top:14px} #monitorTable summary{cursor:pointer;font-size:13px;color:var(--body);padding:4px 0}
   @media (max-width:1250px){ .charts{grid-template-columns:1fr 1fr} .now-grid{grid-template-columns:repeat(3,minmax(0,1fr))} }
   @media (max-width:760px){
-    .charts{grid-template-columns:1fr} .now-grid{grid-template-columns:1fr 1fr;gap:8px}
+    .charts{grid-template-columns:1fr} .boxes{grid-template-columns:1fr 1fr;gap:8px} .now-grid{grid-template-columns:1fr 1fr;gap:8px}
     .range-buttons{width:100%} .range-buttons button{flex:1;padding:11px 0;font-size:12px}
     .chart{padding:12px 8px 8px}
   }
@@ -96,7 +105,7 @@
     </div>
     <div class="charts" id="monitorCharts"></div>
     <h3 class="monitor-h3">Containers in this period</h3>
-    <div class="monitor-scroll" id="monitorContainers"></div>
+    <div class="boxes" id="monitorContainers"></div>
     <details id="monitorTable"><summary>Show the numbers as a table</summary><div class="monitor-scroll tall"><table class="table monitor-table" id="monitorRows"></table></div></details>
   </section>
 

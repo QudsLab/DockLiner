@@ -210,13 +210,13 @@ Once upgraded, later updates can also be installed from **Settings → Check & u
 
 - **Before a deploy** DockLiner saves the project folder and its Docker volumes. The app is paused while they are copied, so databases are saved at one moment. If the backup fails, nothing is replaced.
 - **After a deploy** the containers are watched. If they crash, keep restarting or turn unhealthy, the previous version is started again with the current data. Only when it doesn't run with that data is the data from before the deploy restored too; the replaced state is saved as a backup of its own.
-- **Restore, back up now, or switch automatic backups off** on the project page under **Backups**. The newest 3 automatic backups are kept; the ones you make by hand stay until you delete them.
+- **Restore, back up now, or switch automatic backups off** on the project page under **Backups**. Only the newest automatic backup is kept; the ones you make by hand stay until you delete them.
 - **Edited and deleted files** keep a copy, up to 500 MB each, under **Changed and deleted files**.
 - **Deleted projects** are backed up first and can be brought back from the Projects page.
 
 Not covered: folders outside the project folder and volumes on other storage drivers (the backup lists them), databases on other servers, data an app writes inside its container instead of a volume, and a version that breaks only after it ran well for a while. Custom deploy commands are backed up but not rolled back by themselves. Backups are on the same server, so copy the `backups/` folder elsewhere to survive a lost disk. They contain `.env` files and app data.
 
-In `.env`: `DOCKLINER_BACKUP_KEEP` (default 3) and `DOCKLINER_BACKUP_DIR` (default `backups/`, for example another disk).
+In `.env`: `DOCKLINER_BACKUP_KEEP` (default 1) and `DOCKLINER_BACKUP_DIR` (default `backups/`, for example another disk).
 
 ## Stopping work, logs and the resource monitor
 

@@ -1,8 +1,7 @@
 {% extends "base.html" %}
 {% block title %}Logs — {{ project.name if project else '?' }}{% endblock %}
 {% block content %}
-<h1 class="hero-title">Logs</h1>
-<p class="section-subtitle">{{ project.name if project else 'Unknown' }} — compose logs (last 200 lines)</p>
+<h1 class="sr-only">Logs of {{ project.name if project else 'Unknown' }}</h1>
 <div class="card">
   <pre class="log-window">{{ logs or 'No logs.' }}</pre>
 </div>

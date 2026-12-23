@@ -1,4 +1,4 @@
-/* Resource monitor of the Dashboard: live tiles, history charts and the container table. */
+/* Resource monitor of the Dashboard: live tiles, history charts and the container cards. */
 (() => {
   const root = document.getElementById('monitor');
   const $ = id => document.getElementById(id);
@@ -150,16 +150,72 @@
       [...data.points].reverse().map(p => '<tr>' + p.map((v, i) => `<td>${escapeHtml(show(data.columns[i], v))}</td>`).join('') + '</tr>').join('') + '</tbody>';
   }
 
+  /* One card for each container: what it uses now, and the averages of the chosen period. */
+  let period = [], current = null;
   function drawContainers(list){
-    const h = escapeHtml;
-    $('monitorContainers').innerHTML = list.length ? `<table class="table monitor-table"><thead><tr><th>Container</th><th>CPU</th><th>CPU peak</th><th>Memory</th><th>Memory peak</th><th>Received</th><th>Sent</th></tr></thead><tbody>` +
-      list.map(c => `<tr><td><button type="button" class="link-btn" data-container="${h(c.name)}">${h(c.name)}</button></td><td>${percent(c.cpu)}</td><td>${percent(c.cpu_max)}</td><td>${bytes(c.ram)}</td><td>${bytes(c.ram_max)}</td><td>${rate(c.net_in)}</td><td>${rate(c.net_out)}</td></tr>`).join('') + '</tbody></table>'
-      : '<p class="monitor-note">No container was measured in this period. They are measured every 2 minutes while Docker runs.</p>';
+    period = list;
+    drawCards();
     const select = $('monitorOf'), names = list.map(c => c.name);
     if(container && !names.includes(container)) names.push(container);
-    select.innerHTML = '<option value="">Whole server</option>' + names.map(n => `<option value="${h(n)}">${h(n)}</option>`).join('');
+    select.innerHTML = '<option value="">Whole server</option>' + names.map(n => `<option value="${escapeHtml(n)}">${escapeHtml(n)}</option>`).join('');
     select.value = container;
   }
+
+  const cardOf = new Map();
+  function makeCard(name){
+    const card = node('button', 'box');
+    card.type = 'button'; card.dataset.container = name; card.title = 'Show ' + name + ' in the charts';
+    node('span', 'box-name', name, card);
+    const parts = {card, note: null};
+    for(const [key, label] of [['cpu', 'CPU'], ['ram', 'Memory']]){
+      const line = node('span', 'box-line', undefined, card);
+      node('span', '', label, line);
+      parts[key] = node('strong', '', '-', line);
+      parts[key + 'Bar'] = node('i', '', undefined, node('span', 'meter', undefined, card));
+    }
+    parts.note = node('span', 'box-note', '', card);
+    return parts;
+  }
+  function drawCards(){
+    const home = $('monitorContainers'), live = (current && current.containers) || {}, total = current && current.ram_total;
+    const seen = new Map(period.map(c => [c.name, c]));
+    Object.keys(live).forEach(n => { if(!seen.has(n)) seen.set(n, {name: n}); });
+    if(!seen.size){ home.innerHTML = '<p class="monitor-note">No container was running in this period.</p>'; cardOf.clear(); return; }
+    if(!cardOf.size) home.textContent = '';
+    for(const [name, c] of cardOf) if(!seen.has(name)){ c.card.remove(); cardOf.delete(name); }
+    const share = {}, top = {};
+    for(const n in live) share[n] = {cpu: live[n].cpu, ram: total && live[n].ram !== null ? live[n].ram / total * 100 : null};
+    // Red: the container that uses the most right now (when it is worth a look), and any that takes half of the server or nearly all of its own limit.
+    for(const k of ['cpu', 'ram']) top[k] = Object.keys(share).filter(n => share[n][k] >= 5).sort((a, b) => share[b][k] - share[a][k])[0];
+    for(const [name, past] of seen){
+      if(!cardOf.has(name)){ const made = makeCard(name); cardOf.set(name, made); home.appendChild(made.card); }
+      const c = cardOf.get(name), now = live[name];
+      c.card.classList.toggle('is-off', !!current && !now);
+      const full = now && now.ram_limit ? now.ram / now.ram_limit * 100 : 0;
+      for(const k of ['cpu', 'ram']){
+        const v = now ? share[name][k] : null, high = v !== null && (top[k] === name || v >= 50 || (k === 'ram' && full >= 85));
+        c[k].textContent = !now ? '-' : (k === 'cpu' ? percent(now.cpu) : bytes(now.ram)) + (high ? (top[k] === name ? ' · highest' : ' · high') : '');
+        c[k + 'Bar'].style.width = v === null ? 0 : Math.max(2, Math.min(100, v)) + '%';
+        c[k + 'Bar'].className = high ? 'bad' : '';
+      }
+      const was = past.last_seen ? 'Average ' + percent(past.cpu) + ', ' + bytes(past.ram) : 'New';
+      c.note.textContent = current && !now ? 'Not running. ' + was : was;
+    }
+  }
+  let asking = false;
+  async function liveContainers(){
+    if(asking) return;
+    asking = true;
+    try{
+      const r = await fetch('/api/overview/resources/containers', {cache: 'no-store', signal: AbortSignal.timeout(8000)});
+      if(r.ok && !r.redirected){
+        const d = await r.json();
+        // The first answer comes before Docker has said anything: that is not "all stopped".
+        if(Object.keys(d.containers).length || current || ++quiet > 4){ current = d; drawCards(); }
+      }
+    }catch(e){}finally{ asking = false; }
+  }
+  let quiet = 0;
 
   function drawAll(){
     Object.keys(CHARTS).forEach(draw);
@@ -241,7 +297,8 @@
     clearTimeout(resized); resized = setTimeout(() => data && Object.keys(CHARTS).forEach(draw), 80);
   }).observe($('monitorCharts'));
 
-  mark(); live(); load();
+  mark(); live(); load(); liveContainers();
+  autoRefresh(1500, liveContainers);
   autoRefresh(5000, live);
   // Not while someone reads a value: drawing again would take the tooltip away.
   autoRefresh(60000, () => { if(!root.querySelector('.chart-tip:not([hidden])')) load(); });

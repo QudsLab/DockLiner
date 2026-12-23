@@ -331,9 +331,9 @@ def home(pid: int) -> Path:
 
 def keep_count() -> int:
     try:
-        return max(1, min(50, int(os.environ.get("DOCKLINER_BACKUP_KEEP", "3"))))
+        return max(1, min(50, int(os.environ.get("DOCKLINER_BACKUP_KEEP", "1"))))
     except ValueError:
-        return 3
+        return 1
 
 
 def auto_enabled(pid: int) -> bool:
@@ -379,14 +379,21 @@ def delete_backup(pid: int, backup_id: str) -> None:
 
 
 def _prune(pid: int) -> None:
-    """Keep the newest few automatic backups; the ones made by hand stay until deleted."""
-    limits = {"deploy": keep_count(), "before-restore": 2}
-    for m in _metas(home(pid)):
-        if m["kind"] in limits:
-            limits[m["kind"]] -= 1
-            if limits[m["kind"]] < 0:
-                _rmtree(home(pid) / m["id"])
+    """Keep the newest automatic backup (or as many as set); the ones made by hand stay until deleted."""
+    automatic = [m for m in _metas(home(pid)) if m["kind"] in ("deploy", "before-restore")]
+    for m in automatic[keep_count():]:
+        _rmtree(home(pid) / m["id"])
     _prune_images()
+
+
+def prune_all() -> None:
+    """At startup: a lower limit counts for every project at once, not only after its next deploy."""
+    for d in BASE.glob("*"):
+        if d.name.isdigit() and d.is_dir():
+            try:
+                _prune(int(d.name))
+            except (BackupError, OSError):
+                pass  # its next deploy tries again
 
 
 def _tag(image_id: str) -> str:

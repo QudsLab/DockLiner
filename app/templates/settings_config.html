@@ -8,8 +8,6 @@
 .layout:has(> .config-page){max-width:none;padding:0}
 @media (max-width:768px){.layout:has(> .config-page){padding:0}}
 
-.config-header{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:12px;flex:0 0 auto}
-.config-header h1{margin:0;font-size:22px}
 .config-card{background:var(--surface-card);border:1px solid var(--hairline);border-radius:var(--radius-md);padding:16px;display:flex;flex-direction:column;flex:1 1 auto;min-height:0}
 .config-path{color:var(--muted);font-size:12px;margin-bottom:10px;flex:0 0 auto}
 
@@ -75,8 +73,6 @@
 @media (max-width:768px){
   .layout:has(> .config-page){padding:0}
   .config-page{padding:8px 12px 12px;height:calc(100vh - 52px - 64px - env(safe-area-inset-top) - env(safe-area-inset-bottom));overflow:hidden}
-  .config-header{flex-direction:column;align-items:flex-start;gap:4px;margin-bottom:8px}
-  .config-header h1{font-size:18px}
   .config-card{padding:10px;border-radius:0;border-left:none;border-right:none;border-bottom:none}
   .config-path{margin-bottom:6px}
   .editor-wrap{border-radius:6px}
@@ -88,14 +84,7 @@
 </style>
 
 <div class="config-page">
-  <div class="config-header">
-    <div>
-      <h1>Configuration</h1>
-      <p style="color:var(--muted);margin:4px 0 0;font-size:13px;">Edit <code>.env</code> and restart DockLiner to apply changes.</p>
-    </div>
-    <a class="btn btn-secondary btn-sm" href="/settings">← Back to Settings</a>
-  </div>
-
+  <h1 class="sr-only">Configuration</h1>
   <div class="config-card">
     <div class="config-path" id="configPath">Loading path…</div>
     <div class="editor-wrap">
@@ -105,6 +94,7 @@
     </div>
     <div id="configErrors" style="display:none; margin-top:14px; padding:12px 14px; border-radius:8px; background:var(--surface-2); color:var(--error); font-size:13px; white-space:pre-wrap;"></div>
     <div class="config-actions">
+      <a class="btn btn-secondary btn-sm" href="/settings" style="margin-right:auto">← Back to Settings</a>
       <button class="btn btn-secondary btn-sm" onclick="loadConfig()">Reload</button>
       <button class="btn btn-primary btn-sm" onclick="saveConfig(false)">Save</button>
       <button class="btn btn-primary btn-sm" onclick="saveConfig(true)">Save &amp; Restart</button>

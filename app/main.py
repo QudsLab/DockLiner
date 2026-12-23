@@ -45,8 +45,12 @@ def create_app() -> FastAPI:
     @app.on_event("startup")
     def _recover_backups() -> None:
         import threading
-        from app.services.backup_service import recover_interrupted
-        threading.Thread(target=recover_interrupted, daemon=True).start()  # Docker may be slow to answer
+        from app.services.backup_service import prune_all, recover_interrupted
+
+        def tidy() -> None:
+            recover_interrupted()
+            prune_all()
+        threading.Thread(target=tidy, daemon=True).start()  # Docker may be slow to answer
 
     # Operations (build/deploy/update) run in threads of this process, so after a
     # restart none can still be running. Close any left open by the previous process

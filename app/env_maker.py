@@ -47,7 +47,7 @@ SECTIONS: List[Tuple[str, str, Optional[str], bool]] = [
                 False,
             ),
             ("SERVICE", "dockliner", "systemd / Windows service name for Save & Restart", True),
-            ("BACKUP_KEEP", "3", "Automatic backups to keep per project (1-50)", False),
+            ("BACKUP_KEEP", "1", "Automatic backups to keep per project (1-50)", False),
             ("BACKUP_DIR", "", "Where backups are stored, e.g. another disk (default: backups/ in the DockLiner folder)", False),
         ],
     ),
