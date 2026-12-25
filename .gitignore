@@ -21,3 +21,4 @@ why_stuck.log
 /.dockliner_secret
 /.dockliner_mcp_keys.json*
 /.env.restore
+/target

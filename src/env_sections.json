@@ -1,0 +1,224 @@
+[
+ [
+  "Core server settings",
+  "Required for the application to start. HOST accepts a comma-separated list of interfaces. PORT defaults to 50021 (the first prime in the 50xxx range). If PORT is occupied and PORT_SELECTION=auto, ALLOWED_PORTS is tried in order.",
+  [
+   [
+    "SECRET_KEY",
+    "change-me",
+    "Root session secret — auto-generated if left as change-me",
+    true
+   ],
+   [
+    "HOST",
+    "0.0.0.0",
+    "Comma-separated interfaces, e.g. 0.0.0.0,127.0.0.1,::1",
+    true
+   ],
+   [
+    "PORT",
+    "50021",
+    "Port to listen on (default 50021)",
+    true
+   ],
+   [
+    "PORT_SELECTION",
+    "strict",
+    "strict = fail if occupied | auto = pick next prime from ALLOWED_PORTS",
+    true
+   ],
+   [
+    "ALLOWED_PORTS",
+    "50021,50023,50033,50047,50051,50053,50069,50077,50087,50093,50101,50111,50119,50123",
+    "Prime fallback ports when PORT_SELECTION=auto; ignored when PORT_SELECTION=strict",
+    false
+   ],
+   [
+    "SERVICE",
+    "dockliner",
+    "systemd / Windows service name for Save & Restart",
+    true
+   ],
+   [
+    "BACKUP_KEEP",
+    "1",
+    "Automatic backups to keep per project (1-50)",
+    false
+   ],
+   [
+    "BACKUP_DIR",
+    "",
+    "Where backups are stored, e.g. another disk (default: backups/ in the DockLiner folder)",
+    false
+   ]
+  ]
+ ],
+ [
+  "Database mode",
+  "auto | test | live. auto resolves to live if any DB_LIVE_* var is set, otherwise test. SQLite is auto-migrated. Live mode with MySQL/Postgres is strict.",
+  [
+   [
+    "DB_MODE",
+    "auto",
+    null,
+    true
+   ]
+  ]
+ ],
+ [
+  "Database type",
+  "sqlite | mysql | postgres. mysql is the canonical default. For SQLite, no further credentials are required.",
+  [
+   [
+    "DB_TYPE",
+    "sqlite",
+    "sqlite is the zero-config default; mysql/postgres require credentials",
+    true
+   ]
+  ]
+ ],
+ [
+  "Live database credentials",
+  "Required when DB_MODE=live and DB_TYPE is not sqlite. DOCKLINER_USERS passwords must be BLAKE3 512-bit hex hashes (128 hex chars).",
+  [
+   [
+    "DB_LIVE_HOST",
+    "localhost",
+    null,
+    false
+   ],
+   [
+    "DB_LIVE_PORT",
+    "3306",
+    null,
+    false
+   ],
+   [
+    "DB_LIVE_USER",
+    "dockliner",
+    null,
+    false
+   ],
+   [
+    "DB_LIVE_PASSWORD",
+    "",
+    null,
+    false
+   ],
+   [
+    "DB_LIVE_NAME",
+    "dockliner",
+    null,
+    false
+   ]
+  ]
+ ],
+ [
+  "Test database credentials",
+  "Required when DB_MODE=test and DB_TYPE is not sqlite. These are used for the test/isolated database.",
+  [
+   [
+    "DB_TEST_HOST",
+    "localhost",
+    null,
+    false
+   ],
+   [
+    "DB_TEST_PORT",
+    "3306",
+    null,
+    false
+   ],
+   [
+    "DB_TEST_USER",
+    "dockliner",
+    null,
+    false
+   ],
+   [
+    "DB_TEST_PASSWORD",
+    "",
+    null,
+    false
+   ],
+   [
+    "DB_TEST_NAME",
+    "dockliner_test",
+    null,
+    false
+   ]
+  ]
+ ],
+ [
+  "SQLite paths",
+  "Used when DB_TYPE=sqlite. Files are created relative to the project root if missing.",
+  [
+   [
+    "SQLITE_DB_PATH",
+    "./dockliner.db",
+    "Live/production SQLite file",
+    false
+   ],
+   [
+    "SQLITE_TEST_DB_PATH",
+    "./dockliner_test.db",
+    "Test SQLite file",
+    false
+   ],
+   [
+    "SQLITE_DB_NAME",
+    "dockliner",
+    null,
+    false
+   ]
+  ]
+ ],
+ [
+  "Users",
+  "JSON array of {user, hash} objects. Passwords must be BLAKE3 512-bit hex hashes (128 hex chars). Example hash generation: echo -n 'your-password' | b3sum -l 64",
+  [
+   [
+    "USERS",
+    "[{\"user\":\"root\",\"hash\":\"9aa0a2b0f48247f8be3983b37fdbc13a4128da84d4a68ff6690d0202d8883c926f258640f9d8fad34f4b625043195da367307f04274618e734f7b5bf5641a663\"}]",
+    "Default root user with blake3('qwer.1234') 512-bit hash",
+    true
+   ]
+  ]
+ ],
+ [
+  "Driver hints",
+  "pymysql for MySQL, psycopg2 for PostgreSQL.",
+  [
+   [
+    "DB_DRIVER",
+    "pymysql",
+    null,
+    false
+   ]
+  ]
+ ],
+ [
+  "Runtime directories",
+  "Where projects, downloads and logs are stored. Created automatically if missing.",
+  [
+   [
+    "PROJECTS_DIR",
+    "./projects",
+    null,
+    false
+   ],
+   [
+    "DOWNLOADS_DIR",
+    "./downloads",
+    null,
+    false
+   ],
+   [
+    "LOGS_DIR",
+    "./logs",
+    null,
+    false
+   ]
+  ]
+ ]
+]
