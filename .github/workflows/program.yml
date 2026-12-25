@@ -41,6 +41,7 @@ jobs:
   docker:
     needs: build
     strategy:
+      fail-fast: false
       matrix:
         include: [{name: linux-x86_64, os: ubuntu-latest}, {name: linux-arm64, os: ubuntu-24.04-arm}]
     runs-on: ${{ matrix.os }}
@@ -51,9 +52,9 @@ jobs:
         with: {name: "${{ matrix.name }}", path: got}
       - name: A real app, deployed, broken, taken back and restored
         run: |
-          chmod +x got/*; export DOCKLINER_BIN="$PWD/got/dockliner-${{ matrix.name }}"
+          chmod +x got/*
           sed -i 's/^DOCKLINER_PORT=.*/DOCKLINER_PORT=50999/' .env
-          sudo -E python3 main.py > server.log 2>&1 &
+          sudo env DOCKLINER_BIN="$PWD/got/dockliner-${{ matrix.name }}" python3 main.py > server.log 2>&1 &
           for i in $(seq 40); do curl -fs http://127.0.0.1:50999/api/ping > /dev/null && break; sleep 1; done
           python3 tests/flow.py 50999 Test-only-12345 flowci || { cat server.log; exit 1; }
   upgrade:
