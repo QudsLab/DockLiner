@@ -1,0 +1,17 @@
+{
+  "version": "1.0.0",
+  "files": {
+    "linux-arm64": {
+      "url": "https://github.com/QudsLab/DockLiner/releases/download/v1.0.0-639ac66/dockliner-linux-arm64",
+      "sha256": "01bc16ae1441bee188750f066ee816854697d9d8a4116f4b03d91b68e99a4abc"
+    },
+    "linux-x86_64": {
+      "url": "https://github.com/QudsLab/DockLiner/releases/download/v1.0.0-639ac66/dockliner-linux-x86_64",
+      "sha256": "9d0871bfa38dd48d5519e4bc4ad94fdba6d321b4a31b2728bdcaf06fd17ccd84"
+    },
+    "windows-x86_64": {
+      "url": "https://github.com/QudsLab/DockLiner/releases/download/v1.0.0-639ac66/dockliner-windows-x86_64.exe",
+      "sha256": "3c630d9ecf5f0f2223469696e8e09a836cda6b8c9b67878fd5fd94e165f6df2d"
+    }
+  }
+}
