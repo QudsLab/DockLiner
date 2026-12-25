@@ -44,13 +44,9 @@ function Install-DockLiner {
         }
         Set-Location $Dir
 
-        # 2. Python dependencies, .env and folders
-        Invoke-Step "Installing Python dependencies" { python -m pip install -q --disable-pip-version-check -r requirements.txt }
-        if (-not (Test-Path .env)) {
-            $text = python -c "from app.env_maker import refine_env; print(refine_env(''))"
-            if ($LASTEXITCODE -ne 0) { throw "The default .env could not be created." }
-            [IO.File]::WriteAllLines("$Dir\.env", [string[]]$text)  # UTF-8 without a BOM
-        }
+        # 2. The program, .env and folders
+        Invoke-Step "Getting the program" { python main.py --get }
+        if (-not (Test-Path .env)) { Invoke-Step "Creating the default .env" { python main.py db-url } }
         foreach ($d in "projects", "downloads", "logs") { New-Item -ItemType Directory -Force -Path "$Dir\$d" | Out-Null }
         $port = ((Get-Content .env | Where-Object { $_ -match '^DOCKLINER_PORT=' } | Select-Object -Last 1) -replace '^DOCKLINER_PORT=', '').Trim('"', ' ')
         if (-not $port) { $port = "50021" }
@@ -75,7 +71,7 @@ function Install-DockLiner {
             }
             if ($good -lt 3) { throw "DockLiner isn't answering on port $port." }
         } else {
-            Invoke-Step "Testing that DockLiner can be loaded" { python -c "import app.main" }
+            Invoke-Step "Testing that DockLiner can be loaded" { python main.py --version }
             Write-Host "    nssm not found, so no Windows service was made. Start DockLiner with: python `"$Dir\main.py`"" -ForegroundColor Yellow
         }
         $done = $true

@@ -22,3 +22,4 @@ why_stuck.log
 /.dockliner_mcp_keys.json*
 /.env.restore
 /target
+/bin

@@ -2,8 +2,7 @@
 
 Usage: python scripts/self_update.py <upstream-ref> <server-pid>
 
-Runs outside the web server process so the reload triggered by new files
-can't interrupt it. Writes progress into logs/self_update.json. When the new
+Runs outside the server, so its restart can't interrupt it. Writes progress into logs/self_update.json. When the new
 version doesn't answer after the restart, the previous one is put back.
 """
 import json
@@ -22,9 +21,6 @@ ROOT = Path(__file__).resolve().parent.parent
 STATE_FILE = ROOT / "logs" / "self_update.json"
 UPSTREAM = sys.argv[1] if len(sys.argv) > 1 else "origin/main"
 SERVER_PID = int(sys.argv[2]) if len(sys.argv) > 2 else 0
-
-# Files that live outside the auto-reloaded app/ folder but need a full restart.
-FULL_RESTART_FILES = {"main.py"}
 
 
 def git(*args, timeout=120):
@@ -167,23 +163,12 @@ def came_back(url, old_boot, seconds=90):
     return None
 
 
-def restart(changed):
+def restart():
     service = os.environ.get("DOCKLINER_SERVICE", "")
-    # On Windows uvicorn's reloader stops its worker with CTRL_C_EVENT, which
-    # never arrives when the server has no console (background, nssm service),
-    # leaving the reloader hung. So Windows always gets a full restart.
-    if os.name == "nt" or changed & FULL_RESTART_FILES:
-        if not (service and restart_service(service)):
-            return "process"
-        return "service"
-    # main.py runs uvicorn with reload=True watching app/, so touching a
-    # module restarts the worker cleanly without killing the process tree.
-    time.sleep(0.3)
-    os.utime(ROOT / "app" / "main.py", None)
-    return "reload"
+    return "service" if service and restart_service(service) else "process"
 
 
-def go_back(state, old_head, put_env_back, changed, old_boot):
+def go_back(state, old_head, put_env_back, old_boot):
     """The new version doesn't answer: put the previous one back. The database is only
     replaced when the previous version doesn't start with the current one."""
     url = state["ping"]
@@ -199,7 +184,7 @@ def go_back(state, old_head, put_env_back, changed, old_boot):
         fail(state, f"the previous version could not be put back; its files are in {state.get('backup')}/code.tar.gz")
 
     def start_again():
-        if restart(changed) == "process":
+        if restart() == "process":
             restart_process(-1)  # whatever is left of the failed one, by its command line
         return came_back(url, old_boot)
 
@@ -248,8 +233,8 @@ def main():
         env_path.write_bytes(env_backup)
 
     # .env (users/password hashes, port, DB settings) must never be swapped out on
-    # disk, not even briefly: the running server auto-reloads while files change
-    # and would come up with the repository's default .env (default password).
+    # disk, not even briefly: a server that starts at that moment
+    # would come up with the repository's default .env (default password).
     # So .env is excluded from the stash and stays in place during the merge.
     not_env = [".", ":(exclude).env"]
     dirty = bool(git("status", "--porcelain", "--untracked-files=no", "--", *not_env).stdout.strip())
@@ -288,17 +273,16 @@ def main():
     put_env_back()
 
     new_head = git("rev-parse", "HEAD").stdout.strip()
-    changed = set(git("diff", "--name-only", old_head, new_head).stdout.split())
     state["state"] = "applied"
     state["to_commit"] = new_head[:7]
     log(state, f"now at {new_head[:7]}; restarting server")
 
-    if restart(changed) == "process":
+    if restart() == "process":
         restart_process()
     if not old_boot:  # the server can't be reached from here, so its silence proves nothing
         return
     if not came_back(state["ping"], old_boot):
-        go_back(state, old_head, put_env_back, changed, old_boot)
+        go_back(state, old_head, put_env_back, old_boot)
 
 
 if __name__ == "__main__":

@@ -112,17 +112,7 @@ reset_keep_env() {  # like `git reset --hard $1`, but never writes .env
   done
   [ -f .env ] || git checkout -q -- .env 2>/dev/null || true  # nothing to protect: use the default
 }
-pip_install() {
-  local req="$1"
-  "$PY" -m pip install -q --disable-pip-version-check -r "$req" 2>"$BACKUP/pip.log" && return 0
-  if grep -q "externally-managed" "$BACKUP/pip.log"; then
-    "$PY" -m pip install -q --disable-pip-version-check --break-system-packages -r "$req" && return 0
-  fi
-  cat "$BACKUP/pip.log" >&2
-  return 1
-}
-
-dockliner_pids() {  # python processes running main.py from this install
+dockliner_pids() {  # DockLiner keeps "<folder>/main.py" in its command line
   local pid cwd cmd
   for pid in $(pgrep -f "main.py" 2>/dev/null || true); do
     cwd="$(readlink "/proc/$pid/cwd" 2>/dev/null || true)"
@@ -304,12 +294,13 @@ SAVED="$("$PY" "$BACKUP/upgrade_tools.py" save "$INSTALL_DIR" "$BACKUP" "$NEW_SH
 ok "$SAVED files of the current version saved"
 
 # Ask DockLiner itself which database it uses (DB_MODE/DB_TYPE resolution is not trivial).
-DB_URL="$("$PY" -c 'from app.core.db import DATABASE_URL; print(DATABASE_URL)' 2>/dev/null | tail -n1 || true)"
+[ -f bin.json ] && dl() { "$PY" main.py "$@"; } || dl() { "$PY" -m app.cli "$@"; }  # versions before 1.0 were written in Python
+[ -f bin.json ] && DB_URL="$(dl db-url 2>/dev/null | tail -n1 || true)" || DB_URL="$("$PY" -c 'from app.core.db import DATABASE_URL; print(DATABASE_URL)' 2>/dev/null | tail -n1 || true)"
 DB_FILE=""
 case "$DB_URL" in
   sqlite:///*) DB_FILE="${DB_URL#sqlite:///}" ;;
   "") DB_FILE="$(env_get DOCKLINER_SQLITE_DB_PATH)"; [ -n "$DB_FILE" ] || DB_FILE="./dockliner.db" ;;
-  *) if "$PY" -m app.cli backup-db "$BACKUP/dockliner.db" >/dev/null 2>&1; then ok "Database saved as a file (${DB_URL%%:*})"
+  *) if dl backup-db "$BACKUP/dockliner.db" >/dev/null 2>&1; then ok "Database saved as a file (${DB_URL%%:*})"
      else warn "Database is ${DB_URL%%:*} and could not be copied; back it up with your database tools."; fi ;;
 esac
 sqlite_copy() {  # sqlite's online backup API gives a consistent copy while DockLiner is running
@@ -371,13 +362,9 @@ fi
 restore_env
 ok "Code is now at $(git rev-parse --short HEAD)"
 
-header "Installing Python dependencies"
-if [ "$OLD_SHA" != "none" ] && git diff --quiet "$OLD_SHA" HEAD -- requirements.txt; then
-  ok "requirements.txt unchanged; skipping"
-else
-  pip_install requirements.txt || die "Dependency install failed."
-  ok "Dependencies installed"
-fi
+header "Getting the program"
+"$PY" main.py --get || die "The new version's program could not be fetched."
+ok "Program ready"
 mkdir -p projects downloads logs
 
 # --- 4. Restart and verify ------------------------------------------------------

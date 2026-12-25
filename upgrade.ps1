@@ -81,8 +81,7 @@ function Restore-Env {
 }
 
 function Stop-DockLinerListener {
-    # The process listening on the port is the uvicorn reloader or worker. With
-    # auto-reload the reloader keeps the port even while a broken worker crashes.
+    # The process on the port is DockLiner; its parent is the main.py that waits for it.
     $conn = Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1
     if (-not $conn) { return $false }
     # Collect the owner, its parent (reloader) and its children (workers). The socket's
@@ -96,7 +95,7 @@ function Stop-DockLinerListener {
     }
     $targets += Get-CimInstance Win32_Process -Filter "ParentProcessId=$ownerId" -ErrorAction SilentlyContinue
     foreach ($p in $targets) {
-        if ($p -and $p.CommandLine -match "python") { Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue }
+        if ($p -and $p.CommandLine -match "python|dockliner") { Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue }
     }
     for ($i = 0; $i -lt 15; $i++) {
         if (-not (Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue)) { break }
@@ -237,12 +236,13 @@ if ($LASTEXITCODE -ne 0) { Stop-Upgrade "The current files could not be backed u
 Write-Ok "$saved files of the current version saved"
 
 # Ask DockLiner itself which database it uses (DB_MODE/DB_TYPE resolution is not trivial).
-$DbUrl = (& $Py -c "from app.core.db import DATABASE_URL; print(DATABASE_URL)" 2>$null | Select-Object -Last 1)
+$Rust = Test-Path bin.json  # versions before 1.0 were written in Python
+$DbUrl = if ($Rust) { & $Py main.py db-url 2>$null | Select-Object -Last 1 } else { & $Py -c "from app.core.db import DATABASE_URL; print(DATABASE_URL)" 2>$null | Select-Object -Last 1 }
 $DbFile = ""
 if ($DbUrl -and $DbUrl.StartsWith("sqlite:///")) { $DbFile = $DbUrl.Substring(10) }
 elseif (-not $DbUrl) { $DbFile = Get-EnvValue "DOCKLINER_SQLITE_DB_PATH"; if (-not $DbFile) { $DbFile = ".\dockliner.db" } }
 else {
-    & $Py -m app.cli backup-db "$Backup\dockliner.db" 2>$null | Out-Null
+    if ($Rust) { & $Py main.py backup-db "$Backup\dockliner.db" 2>$null | Out-Null } else { & $Py -m app.cli backup-db "$Backup\dockliner.db" 2>$null | Out-Null }
     if ($LASTEXITCODE -eq 0) { Write-Ok "Database saved as a file ($($DbUrl.Split(':')[0]))" }
     else { Write-Warn2 "Database is $($DbUrl.Split(':')[0]) and could not be copied; back it up with your database tools." }
 }
@@ -342,14 +342,10 @@ try {
 Restore-Env
 Write-Ok "Code is now at $(Get-GitOut rev-parse --short HEAD)"
 
-Write-Step "Installing Python dependencies"
-$ReqChanged = $true
-if ($OldSha -ne "none") { & git diff --quiet $OldSha HEAD -- requirements.txt; $ReqChanged = ($LASTEXITCODE -ne 0) }
-if ($ReqChanged) {
-    & $Py -m pip install -q --disable-pip-version-check -r requirements.txt 2>&1 | ForEach-Object { Write-Host "  $_" }
-    if ($LASTEXITCODE -ne 0) { Stop-Upgrade "Dependency install failed." }
-    Write-Ok "Dependencies installed"
-} else { Write-Ok "requirements.txt unchanged; skipping" }
+Write-Step "Getting the program"
+$out = & $Py main.py --get 2>&1 | ForEach-Object { "$_" }
+if ($LASTEXITCODE -ne 0) { $out | ForEach-Object { Write-Host "  $_" }; Stop-Upgrade "The new version's program could not be fetched." }
+Write-Ok "Program ready"
 foreach ($d in "projects","downloads","logs") { New-Item -ItemType Directory -Force -Path (Join-Path $Dir $d) | Out-Null }
 
 # --- 4. Restart and verify ---------------------------------------------------------

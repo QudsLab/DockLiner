@@ -19,7 +19,7 @@ function Test-Log($text) {
     $m.Success -and (Test-Path $m.Groups[1].Value) -and ((Get-Content $m.Groups[1].Value -Raw) -match $text)
 }
 function Get-Snapshot {
-    (Get-ChildItem $I -Recurse -File -Force | Where-Object { $_.FullName -notmatch '\\(\.git|logs|backups|__pycache__)\\|\.db' } |
+    (Get-ChildItem $I -Recurse -File -Force | Where-Object { $_.FullName -notmatch '\\(\.git|logs|backups|bin|__pycache__)\\|\.db|\.dockliner_secret' } |
         ForEach-Object { "$($_.FullName) $((Get-FileHash $_.FullName).Hash)" }) -join "`n"
 }
 function Test-Up { try { Invoke-WebRequest -UseBasicParsing -TimeoutSec 5 http://127.0.0.1:50999/api/ping | Out-Null; $true } catch { $false } }
@@ -38,9 +38,12 @@ try {
     foreach ($d in "app", "scripts") { Copy-Item "$Src\$d" $o -Recurse }
     foreach ($f in "main.py", "requirements.txt", ".gitignore", ".gitattributes", ".env", "upgrade.ps1", "setup.ps1") { Copy-Item "$Src\$f" $o }
     Save-Text "$o\.env" ((Get-Content "$o\.env" -Raw -Encoding UTF8) -replace '(?m)^DOCKLINER_PORT=\d+', 'DOCKLINER_PORT=50999')
+    $exe = if ($env:BIN) { $env:BIN } else { "$Src\target\release\dockliner.exe" }
+    $m = if ($env:PROCESSOR_ARCHITECTURE -eq "ARM64") { "arm64" } else { "x86_64" }
+    Save-Text "$o\bin.json" (@{ version = "1.0.0"; files = @{ "windows-$m" = @{ url = ([Uri]$exe).AbsoluteUri; sha256 = (Get-FileHash $exe).Hash.ToLower() } } } | ConvertTo-Json -Depth 5)
     git -C $o init -q -b main; git -C $o add -A; git -C $o commit -qm one; git clone -q --bare $o "$W\origin.git"; git -C $o remote add origin "$W\origin.git"
     git config --global "url.$("$W\origin.git" -replace '\\','/').insteadOf" https://github.com/QudsLab/DockLiner.git
-    $app = "$o\app\main.py"; $good = [IO.File]::ReadAllText($app)
+    $app = "$o\main.py"; $good = [IO.File]::ReadAllText($app)
     function Break-App { Save-Text $app ("raise RuntimeError('broken release')`n" + $good); Save-Text "$o\app\only_new.py" "x"; Publish broken }
     function Repair-App { Save-Text $app $good; Remove-Item "$o\app\only_new.py"; Publish fixed }
 
@@ -49,7 +52,7 @@ try {
     Repair-App; Invoke-Script setup.ps1
     Ok "install" ($code -eq 0 -and (Test-Path "$I\main.py"))
 
-    [IO.File]::AppendAllText("$I\app\env_maker.py", "# my own edit`n"); [IO.File]::AppendAllText("$I\.env", "# mine`n")
+    [IO.File]::AppendAllText("$I\app\main.py", "# my own edit`n"); [IO.File]::AppendAllText("$I\.env", "# mine`n")
     New-Item -ItemType Directory -Force "$I\projects\x" | Out-Null; Save-Text "$I\projects\x\f" "data"
     $before = Get-Snapshot; $old = git -C $I rev-parse HEAD
     function Test-Back { (Get-Snapshot) -eq $before -and (git -C $I rev-parse HEAD) -eq $old -and -not (git -C $I stash list) }
@@ -62,13 +65,14 @@ try {
     Invoke-Script setup.ps1
     Ok "running: setup over an install takes a broken release back" ($code -ne 0 -and (Test-Log "broken release") -and (Test-Back) -and (Test-Up))
     Repair-App
-    [IO.File]::AppendAllText("$o\requirements.txt", "`nno-such-package-dockliner==9`n"); Publish deps; Invoke-Script upgrade.ps1
-    Ok "missing dependency taken back" ($code -ne 0 -and (Test-Log "no-such-package-dockliner") -and (Test-Back) -and (Test-Up))
-    Copy-Item "$Src\requirements.txt" $o -Force; Publish "deps fixed"
+    $names = Get-Content "$o\bin.json" -Raw
+    Save-Text "$o\bin.json" ($names -replace '("sha256":\s*")[0-9a-f]{8}', '${1}00000000'); Publish wrong; Invoke-Script upgrade.ps1
+    Ok "a program that is not the one named is taken back" ($code -ne 0 -and (Test-Log "is not the file this version names") -and (Test-Back) -and (Test-Up))
+    Save-Text "$o\bin.json" $names; Publish "program fixed"
     Get-ChildItem "$I\logs\upgrade_*.log" | Remove-Item
     Invoke-Script upgrade.ps1
     Ok "good release installed" ($code -eq 0 -and (git -C $I rev-parse HEAD) -eq (git -C $o rev-parse HEAD) -and (Test-Up) -and
-        (Get-Content "$I\app\env_maker.py" -Raw) -match "my own edit" -and -not (Get-ChildItem "$I\logs\upgrade_*.log"))
+        (Get-Content "$I\app\main.py" -Raw) -match "my own edit" -and -not (Get-ChildItem "$I\logs\upgrade_*.log"))
 } finally {
     Stop-Server
     Set-Location $Src; Start-Sleep 1

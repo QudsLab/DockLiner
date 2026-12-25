@@ -6,6 +6,8 @@ SRC="$(cd "$(dirname "$0")/.." && pwd)"; W="$(mktemp -d)"; NAME=dockliner-test; 
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
 git config --global --add safe.directory '*'
 git clone -q --no-local "$SRC" "$W/work"; cd "$W/work"; git checkout -q -B main
+. "$SRC/tests/program.sh"; program "$BIN" 1.0.0; git add -A; git commit -qm program
+if [ -n "${FROM:-}" ]; then NEW=$(git rev-parse HEAD); git checkout -q -B main "$FROM"; fi  # start from an older version
 git clone -q --bare "$W/work" "$W/origin.git"; git remote set-url origin "$W/origin.git"
 git clone -q -b main "$W/origin.git" "$W/inst"
 sed -i 's/^DOCKLINER_PORT=.*/DOCKLINER_PORT=50999/' "$W/inst/.env"
@@ -24,10 +26,27 @@ for i in $(seq 40); do curl -fs $URL/api/ping >/dev/null && break; sleep 1; done
 curl -fsS -c "$W/jar" -H 'Content-Type: application/json' -d '{"user":"root","pass":"qwer.1234"}' $URL/api/login >/dev/null
 state() { python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["state"])' "$W/inst/logs/self_update.json" 2>/dev/null || true; }
 update() { curl -fsS -b "$W/jar" -X POST $URL/api/system/update; echo; }
-OLD=$(git -C "$W/inst" rev-parse HEAD); cp main.py "$W/main.py"; cp "$W/inst/.env" "$W/env"
+OLD=$(git -C "$W/inst" rev-parse HEAD); cp "$W/inst/.env" "$W/env"
+if [ -n "${FROM:-}" ]; then
+  git merge -q --ff-only "$NEW"; cp main.py "$W/good"; printf 'raise RuntimeError("broken release")\n' | cat - "$W/good" > main.py
+  git commit -qam "broken"; git push -q origin main; update
+  for i in $(seq 150); do grep -q 'went back to' "$W/inst/logs/self_update.json" && break; sleep 1; done
+  test "$(git -C "$W/inst" rev-parse HEAD)" = "$OLD"; curl -fsS $URL/api/ping >/dev/null; cmp "$W/env" "$W/inst/.env"
+  echo "ok: a broken new version taken back to $FROM"
+  cp "$W/good" main.py; git commit -qam fixed; git push -q origin main; sleep 2
+  BOOT=$(curl -fsS $URL/api/ping); update
+  for i in $(seq 90); do NOW=$(curl -fs $URL/api/ping || true); [ -n "$NOW" ] && [ "$NOW" != "$BOOT" ] && break; sleep 1; done
+  sleep 5; test "$(git -C "$W/inst" rev-parse HEAD)" = "$(git rev-parse HEAD)"
+  curl -fsS -b "$W/jar" $URL/api/projects >/dev/null; curl -fsS -b "$W/jar" $URL/api/system/update/status | grep -q '"state":"done"'
+  readlink "/proc/$(systemctl show -p MainPID --value $NAME)/exe" | grep -q /bin/dockliner-
+  echo "ok: $FROM is now the program in Rust, and the login still counts"
+  OLD=$(git -C "$W/inst" rev-parse HEAD)
+fi
 
-for file in main.py app/main.py; do   # a full service restart, and a reload of the worker
-  cp "$file" "$W/good"; printf 'raise RuntimeError("broken release")\n' | cat - "$W/good" > "$file"
+for file in main.py bin.json; do   # a launcher that fails, and a program that is not the one named
+  cp "$file" "$W/good"
+  if [ $file = main.py ]; then printf 'raise RuntimeError("broken release")\n' | cat - "$W/good" > main.py
+  else printf '#!/bin/sh\n[ "$1" = --version ] || [ "$2" = --version ] && exit 0\necho broken release; exit 1\n' > "$W/broken"; program "$W/broken" 1.0.1; fi
   git commit -qam "broken $file"; git push -q origin main
   update
   for i in $(seq 150); do grep -q 'went back to' "$W/inst/logs/self_update.json" && break; sleep 1; done

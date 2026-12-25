@@ -141,42 +141,14 @@ else
   cd "$INSTALL_DIR"
 fi
 
-# --- 3. Ensure python3-pip is available -------------------------------------
-if ! python3 -m pip --version &>/dev/null; then
-  warn "python3-pip is missing"
-  if [ "$(id -u)" -ne 0 ]; then
-    fail "Need root to install python3-pip. Run as root or install it manually."
-    exit 1
-  fi
-  if command -v apt-get &>/dev/null; then
-    run "Installing python3-pip via apt" apt_install python3-pip
-  elif command -v dnf &>/dev/null; then
-    run "Installing python3-pip via dnf" dnf install -y python3-pip
-  elif command -v yum &>/dev/null; then
-    run "Installing python3-pip via yum" yum install -y python3-pip
-  else
-    fail "python3-pip missing and no supported package manager found."
-    exit 1
-  fi
-fi
-ok "python3-pip is ready"
-
-# --- 4. Install / upgrade Python dependencies ---------------------------------
-header "Installing Python dependencies"
-install_requirements() {
-  local pip=(python3 -m pip install -q --disable-pip-version-check)
-  [ "$NEW_DIR" -eq 1 ] && pip+=(--ignore-installed)  # packages from apt can't be replaced, only shadowed
-  "${pip[@]}" --break-system-packages -r requirements.txt 2>"$TMP/pip.log" && return 0
-  if grep -q "no such option" "$TMP/pip.log"; then "${pip[@]}" -r requirements.txt && return 0; fi
-  cat "$TMP/pip.log"
-  return 1
-}
-run "Installing requirements" install_requirements
+# --- 3. The program itself -----------------------------------------------------
+header "Getting the program"
+run "Downloading DockLiner" python3 main.py --get
 
 # --- 5. Ensure .env exists (env-driven config) -------------------------------
 if [ ! -f "$INSTALL_DIR/.env" ]; then
   header "Creating default .env"
-  python3 -c "from app.env_maker import refine_env; print(refine_env(''))" > "$INSTALL_DIR/.env"
+  python3 main.py db-url >/dev/null
   ok "Default environment created"
 else
   ok "Environment file exists"
@@ -236,7 +208,7 @@ EOF
   run "Testing that DockLiner answers on port $WEB_PORT" wait_healthy
 else
   warn "systemd not detected; skipping service installation"
-  run "Testing that DockLiner can be loaded" python3 -c "import app.main"
+  run "Testing that DockLiner can be loaded" python3 main.py --version
   info "To start manually: python3 $INSTALL_DIR/main.py"
 fi
 
