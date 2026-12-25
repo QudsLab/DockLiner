@@ -11,7 +11,7 @@ Please don't write the details in a public issue. Open one that only asks for a 
 - The first login is `root` / `qwer.1234`. It is public, so change it right away in Settings → Password.
 - Passwords are kept as BLAKE3-512 hashes in `.env`.
 - The login cookie is signed, `HttpOnly`, `SameSite=Lax`, and `Secure` over HTTPS. Changing a password ends that user's other sessions.
-- The key that signs it is random and made at the first start. Versions before 1.0.1 came with one in the repository; an install that still has it gets a new one when it starts, and everybody logs in once more.
+- The key that signs it is random, made at the first start and kept in `.dockliner_secret`.
 - 5 tries to log in per minute and address.
 - Asked for again, 10 tries in 15 minutes: before `.env` or the database login is shown or changed, before a process is ended, and before the data is moved to another database.
 

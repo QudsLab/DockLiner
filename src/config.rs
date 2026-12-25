@@ -7,7 +7,6 @@ pub const PREFIX: &str = "DOCKLINER_";
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const PORTS: &str = "50021,50023,50033,50047,50051,50053,50069,50077,50087,50093,50101,50111,50119,50123";
 /// The hash of the password in the README.
-const PUBLISHED_KEY: &str = "1efd93e4a37a6f5ba1ee3a6b94ec89e4cd735093deb40f5ee2c03af344bcffa2";
 pub const DEFAULT_HASH: &str = "9aa0a2b0f48247f8be3983b37fdbc13a4128da84d4a68ff6690d0202d8883c926f258640f9d8fad34f4b625043195da367307f04274618e734f7b5bf5641a663";
 
 /// The port this server listens on.
@@ -57,12 +56,6 @@ pub fn load() -> Res<()> {
         note(".env was missing. Created default .env from template.");
     }
     read_file();
-    // The last one was in the repository until 1.0.0, so anyone could sign a login cookie with it.
-    let key = get("SECRET_KEY");
-    if matches!(key.as_str(), "" | "change-me") || key == PUBLISHED_KEY {
-        write(&[("SECRET_KEY", random_hex(32))])?;
-        note("Generated new DOCKLINER_SECRET_KEY and wrote it to .env");
-    }
     *USERS.write().unwrap() = read_users();
     for d in [projects_dir(), downloads_dir(), logs_dir()] { fs::create_dir_all(d)?; }
     Ok(())

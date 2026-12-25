@@ -58,8 +58,6 @@ pub fn mistakes(content: &str) -> Vec<String> {
     if !["sqlite", "mysql"].contains(&kind.as_str()) { out.push("DOCKLINER_DB_TYPE must be one of: sqlite, mysql".into()); }
     if !["strict", "auto"].contains(&get("PORT_SELECTION", "strict").to_lowercase().as_str()) { out.push("DOCKLINER_PORT_SELECTION must be one of: strict, auto".into()); }
     if all.contains_key("DOCKLINER_PORT") && !get("PORT", "").parse::<u16>().is_ok_and(|p| p > 0) { out.push("DOCKLINER_PORT must be between 1 and 65535".into()); }
-    let secret = get("SECRET_KEY", "");
-    if !secret.is_empty() && secret.len() < 8 { out.push("DOCKLINER_SECRET_KEY should be at least 8 characters".into()); }
     if kind != "sqlite" && ["live", "test"].contains(&mode.as_str()) {
         for v in ["HOST", "USER", "PASSWORD", "NAME"] {
             let k = format!("DB_{}_{v}", mode.to_uppercase());

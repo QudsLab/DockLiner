@@ -4,12 +4,6 @@
   "Required for the application to start. HOST accepts a comma-separated list of interfaces. PORT defaults to 50021 (the first prime in the 50xxx range). If PORT is occupied and PORT_SELECTION=auto, ALLOWED_PORTS is tried in order.",
   [
    [
-    "SECRET_KEY",
-    "change-me",
-    "Root session secret — auto-generated if left as change-me",
-    true
-   ],
-   [
     "HOST",
     "0.0.0.0",
     "Comma-separated interfaces, e.g. 0.0.0.0,127.0.0.1,::1",
