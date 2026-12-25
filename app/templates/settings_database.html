@@ -58,7 +58,7 @@ const KIND = {log: 'Log', monitor: 'Monitoring', data: 'Data'};
 $('where').innerHTML = skeleton(1); $('tables').innerHTML = `<tbody><tr><td>${skeleton(4)}</td></tr></tbody>`;
 let locked = false, moving = false, file_ = true, password = null, idle = null;
 const load = liveData('/api/server/database', d => {
-  const file = d.kind === 'sqlite', name = {sqlite: 'A local file (SQLite)', mysql: 'MySQL', postgresql: 'PostgreSQL'}[d.kind];
+  const file = d.kind === 'sqlite', name = {sqlite: 'A local file (SQLite)', mysql: 'MySQL'}[d.kind];
   $('where').innerHTML = `<div class="where">${icon(file ? 'draft' : 'database')}<div><b>${name} ${file ? '' : h(d.version)}</b><span>${file ? h(d.name) : `${h(d.name)} on ${h(d.server)}, as ${h(d.user)}`}</span></div></div><div class="bar" style="margin:14px 0 0"><a class="btn btn-secondary btn-sm" href="/api/server/database/copy">Download a copy</a></div>`;
   file_ = file; $('go').hidden = !file; $('keep').textContent = file ? 'Save to .env' : 'Save and restart';
   $('loginNote').textContent = file ? d.saved ? 'saved in .env, not used yet' : 'not filled in' : 'in .env, in use';

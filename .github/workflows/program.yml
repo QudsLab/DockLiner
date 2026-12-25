@@ -1,0 +1,113 @@
+# Builds DockLiner for each system, tries it with real Docker, publishes it as a release and writes
+# the addresses and checksums into bin.json. Work on a branch: bin.json is committed there, so main
+# only ever names a program that was built and tested. Merge after this has finished.
+name: Program
+on:
+  push:
+    branches-ignore: [main]
+    paths: ["src/**", "Cargo.toml", "Cargo.lock", ".github/workflows/program.yml"]
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency: {group: "program-${{ github.ref }}", cancel-in-progress: true}
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - {name: linux-x86_64, os: ubuntu-latest}
+          - {name: linux-arm64, os: ubuntu-24.04-arm}
+          - {name: windows-x86_64, os: windows-latest}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Linux, without any library of the system
+        if: runner.os == 'Linux'
+        run: |
+          mkdir -p out
+          docker run --rm -v "$PWD:/src" -w /src rust:1-alpine sh -c 'apk add -q musl-dev git && cargo test --release --locked && cargo build --release --locked'
+          sudo cp target/release/dockliner out/dockliner-${{ matrix.name }}
+          sudo chown -R "$(id -u)" out
+      - name: Windows
+        if: runner.os == 'Windows'
+        shell: bash
+        env: {RUSTFLAGS: "-C target-feature=+crt-static"}
+        run: |
+          cargo test --release --locked && cargo build --release --locked
+          mkdir -p out && cp target/release/dockliner.exe out/dockliner-${{ matrix.name }}.exe
+      - uses: actions/upload-artifact@v4
+        with: {name: "${{ matrix.name }}", path: "out/*"}
+  docker:
+    needs: build
+    strategy:
+      matrix:
+        include: [{name: linux-x86_64, os: ubuntu-latest}, {name: linux-arm64, os: ubuntu-24.04-arm}]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: {name: "${{ matrix.name }}", path: got}
+      - name: A real app, deployed, broken, taken back and restored
+        run: |
+          chmod +x got/*; export DOCKLINER_BIN="$PWD/got/dockliner-${{ matrix.name }}"
+          sed -i 's/^DOCKLINER_PORT=.*/DOCKLINER_PORT=50999/' .env
+          sudo -E python3 main.py > server.log 2>&1 &
+          for i in $(seq 40); do curl -fs http://127.0.0.1:50999/api/ping > /dev/null && break; sleep 1; done
+          python3 tests/flow.py 50999 Test-only-12345 flowci || { cat server.log; exit 1; }
+  upgrade:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        test: ["bash tests/install_upgrade.sh", "bash tests/upgrade_service.sh", "env FROM=36dec6e bash tests/upgrade_service.sh"]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0}
+      - uses: actions/download-artifact@v4
+        with: {name: linux-x86_64, path: got}
+      - if: contains(matrix.test, 'FROM=')
+        run: git show 36dec6e:requirements.txt > /tmp/r.txt && sudo pip install --break-system-packages --ignore-installed -r /tmp/r.txt
+      - run: chmod +x got/* && sudo BIN="$PWD/got/dockliner-linux-x86_64" ${{ matrix.test }}
+  windows:
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0}
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12"}
+      - uses: actions/download-artifact@v4
+        with: {name: windows-x86_64, path: got}
+      - run: Get-Command nssm -All -ErrorAction SilentlyContinue | ForEach-Object { Remove-Item $_.Source }  # test the install without a service
+        shell: powershell
+      - run: |
+          $env:BIN = "$PWD\got\dockliner-windows-x86_64.exe"
+          ./tests/install_upgrade.ps1
+        shell: powershell
+  publish:
+    needs: [build, docker, upgrade, windows]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: {ref: "${{ github.ref_name }}"}
+      - uses: actions/download-artifact@v4
+        with: {path: got, merge-multiple: true}
+      - env: {GH_TOKEN: "${{ github.token }}"}
+        run: |
+          VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1); TAG="v$VERSION-${GITHUB_SHA::7}"
+          gh release create "$TAG" got/* --target "$GITHUB_SHA" --title "DockLiner $VERSION (${GITHUB_SHA::7})" --notes "The program for each system. DockLiner fetches the right one by itself and checks its SHA-256 (bin.json)."
+          python3 - "$VERSION" "$TAG" <<'P'
+          import hashlib, json, os, sys
+          files = {}
+          for n in sorted(os.listdir("got")):
+              files[n.removeprefix("dockliner-").removesuffix(".exe")] = {"url": f"https://github.com/{os.environ['GITHUB_REPOSITORY']}/releases/download/{sys.argv[2]}/{n}", "sha256": hashlib.sha256(open("got/" + n, "rb").read()).hexdigest()}
+          assert len(files) == 3, files
+          json.dump({"version": sys.argv[1], "files": files}, open("bin.json", "w"), indent=2)
+          P
+          git config user.name "github-actions[bot]"; git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add bin.json; git commit -m "bin.json: $TAG"; git push

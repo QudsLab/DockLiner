@@ -18,7 +18,7 @@ A lightweight, self-hosted deployment manager for personal Docker-based projects
 - **Multiple source types** — GitHub repos, local directories, or downloaded archives.
 - **No leftover cache** — Source is mirrored directly into the project deploy path; no `github-cache` or intermediate clone directories.
 - **Clear Docker errors** — Actionable messages when Docker is missing, not running, or using the wrong engine context.
-- **Pluggable database** — SQLite by default; MySQL or PostgreSQL via env vars.
+- **Your choice of database** — SQLite by default; MySQL (or MariaDB) from the settings page.
 - **PWA-ready** — Works as an installable web app with a responsive UI.
 - **aaPanel friendly** — Runs on a custom port and sits behind an Nginx reverse proxy.
 
@@ -26,35 +26,29 @@ A lightweight, self-hosted deployment manager for personal Docker-based projects
 
 | Component | Technology |
 |---|---|
-| Backend | Python 3.11+ / FastAPI |
-| ASGI Server | Uvicorn (with auto-reload in dev) |
-| Database | SQLite (default), MySQL, or PostgreSQL (SQLAlchemy + Alembic) |
-| Docker Control | Docker CLI via subprocess |
-| Frontend | Jinja2 templates + vanilla JS |
-| Auth | Cookie-based session |
-| Environment | `.env` + python-dotenv |
+| Server | Rust, one program without dependencies (axum, minijinja, rusqlite, mysql) |
+| Start, setup and upgrade scripts | Python 3.8+, standard library only |
+| Database | SQLite (default) or MySQL / MariaDB |
+| Docker control | The `docker` command |
+| Frontend | HTML templates + plain JavaScript |
+
+`main.py` fetches the program named in `bin.json` for this computer (Linux x86_64 and arm64, Windows x86_64) once, checks its SHA-256 and starts it. On another system, or to change the code: install Rust, run `cargo build --release`, and `main.py` uses that one.
 
 ## Directory Structure
 
 ```
-/data/
-├── dockliner/                  # Application code
-│   ├── main.py
-│   ├── app/
-│   │   ├── core/               # Config, database, security
-│   │   ├── models/             # SQLAlchemy models
-│   │   ├── routers/            # API + page routes
-│   │   ├── services/           # Git, Docker, deploy, file scanning
-│   │   ├── templates/          # Jinja2 HTML templates
-│   │   └── static/             # CSS, JS, logo
-│   ├── alembic/                # Database migrations
-│   ├── downloads/              # Imported archive sources
-│   ├── projects/               # Live project deploy directories
-│   ├── .env
-│   ├── requirements.txt
-│   └── gunicorn.conf.py
-├── dockliner.db                # SQLite database
-└── logs/                       # Application logs
+dockliner/
+├── main.py            # fetches, checks and starts the program
+├── bin.json           # which program belongs to this version
+├── src/               # the server, in Rust
+├── app/templates/     # pages
+├── app/static/        # CSS, JavaScript, images
+├── scripts/           # restart and upgrade helpers
+├── tests/             # real Docker, install and upgrade tests
+├── .env               # settings
+├── dockliner_*.db     # SQLite database
+├── logs/              # logs, and metrics.db with the monitoring numbers
+├── downloads/  projects/  backups/
 ```
 
 ## Data Model
@@ -105,13 +99,13 @@ A lightweight, self-hosted deployment manager for personal Docker-based projects
 - Runs as a non-root user in the `docker` group.
 - GitHub PAT is stored as an access token and used only for repo cloning.
 - Docker socket access is limited to the `docker` group.
-- No secrets rendered in the UI.
+- `.env` and the database login are blurred and need your password again.
 
 ## aaPanel Integration
 
 - aaPanel handles sites, domains, and SSL.
-- DockLiner runs on a separate port (default `8080`).
-- Point an aaPanel reverse-proxy site to `http://127.0.0.1:8080`.
+- DockLiner runs on a separate port (default `50021`).
+- Point an aaPanel reverse-proxy site to `http://127.0.0.1:50021`.
 
 ## One-run setup (recommended)
 
@@ -142,49 +136,25 @@ If a first install fails, it is removed again and the path of a log file is prin
 ## Manual setup
 
 1. Clone the repository to `/data/dockliner/` or `/opt/dockliner`.
-2. Copy `.env.example` to `.env` and set `SECRET_KEY`.
+2. Run `python3 main.py` (or `setup.sh` to create a systemd service).
+3. Open `http://localhost:50021`, log in and change the password.
 
 ### Database configuration
 
-DockLiner uses SQLAlchemy; set one of the following in `.env`:
+Nothing to do for SQLite. For MySQL open **Settings, Database**: fill in the login (it is kept in `.env`, blurred, and shown only after your password), let DockLiner create the database if it is not there yet, and press *Move the data to MySQL*. The same values by hand in `.env`:
 
 | Variable | Default | Description |
 |---|---|---|
-| `DOCKLINER_DATABASE_URL` | — | Direct SQLAlchemy URL; overrides everything else. |
-| `DOCKLINER_DB_TYPE` | `sqlite` | `sqlite`, `mysql`, or `postgres`. |
-| `DOCKLINER_DB_DRIVER` | `pymysql` / `psycopg2` | SQLAlchemy driver hint. |
-| `DOCKLINER_DB_HOST` | `localhost` | Remote host. |
-| `DOCKLINER_DB_PORT` | — | Default 3306 for MySQL, 5432 for Postgres. |
-| `DOCKLINER_DB_USER` | — | Database user. |
-| `DOCKLINER_DB_PASSWORD` | — | Database password. |
-| `DOCKLINER_DB_NAME` | `dockliner` | Database/schema name. |
-| `DOCKLINER_DB_PATH` | `./dockliner.db` | SQLite file path. |
+| `DOCKLINER_DB_MODE` | `auto` | `live` uses the `DB_LIVE_*` values, `test` the `DB_TEST_*` ones; `auto` is live when any `DB_LIVE_*` is set. |
+| `DOCKLINER_DB_TYPE` | `sqlite` | `sqlite` or `mysql`. |
+| `DOCKLINER_DB_LIVE_HOST`, `_PORT` | `127.0.0.1`, `3306` | The server. |
+| `DOCKLINER_DB_LIVE_USER`, `_PASSWORD`, `_NAME` | — | The login and the database. |
 
-Examples:
-
-```bash
-# SQLite (default)
-DOCKLINER_DB_TYPE=sqlite
-DOCKLINER_DB_PATH=./dockliner.db
-
-# MySQL
-DOCKLINER_DB_TYPE=mysql
-DOCKLINER_DB_HOST=localhost
-DOCKLINER_DB_USER=dockliner
-DOCKLINER_DB_PASSWORD=secret
-DOCKLINER_DB_NAME=dockliner
-
-# PostgreSQL via direct URL
-DOCKLINER_DATABASE_URL=postgresql+psycopg2://dockliner:secret@localhost/dockliner
-```
-
-3. Install dependencies: `pip install -r requirements.txt`.
-4. Run: `python3 main.py` (or use `setup.sh` to create a systemd service).
-5. Open `http://localhost:8080` and log in.
+PostgreSQL is no longer supported since version 1.0.
 
 ## Upgrade
 
-Upgrade an existing install in place, without uninstalling. `.env`, the database, `projects/`, `downloads/` and `logs/` are kept. Each run first saves the current files (your own edits included), `.env` and the SQLite database to `backups/upgrade_<time>/`, then installs the new version and tests it. If anything fails, the previous version is put back with the current data, and the script prints the path of a log file with the reason (`logs/upgrade_<time>.log`). The database from before the upgrade is only restored when the previous version doesn't start without it. MySQL and PostgreSQL databases are not backed up by the script; back them up yourself first.
+Upgrade an existing install in place, without uninstalling. `.env`, the database, `projects/`, `downloads/` and `logs/` are kept. Each run first saves the current files (your own edits included), `.env` and the SQLite database to `backups/upgrade_<time>/`, then installs the new version and tests it. If anything fails, the previous version is put back with the current data, and the script prints the path of a log file with the reason (`logs/upgrade_<time>.log`). The database from before the upgrade is only restored when the previous version doesn't start without it. A MySQL database is not backed up by the script; back it up yourself first.
 
 ### Linux / macOS / WSL
 
@@ -222,11 +192,13 @@ In `.env`: `DOCKLINER_BACKUP_KEEP` (default 1) and `DOCKLINER_BACKUP_DIR` (defau
 
 - **Stop:** everything that runs (build, deploy, backup, restore, restart, download, upgrade) is listed in the corner of every page with a **Stop** button, which asks first. A stopped build leaves the running app alone; a deploy stopped while it replaces the app puts the previous version back. Steps that would damage data when cut short, such as the second half of a restore, finish first.
 - **Logs:** the Logs page has the logs of all builds and deploys, the containers, DockLiner itself, errors, user activity and notifications, with search.
-- **Resource monitor:** the Dashboard shows CPU, memory, disk and network of the server and of each container, live and for up to one month. **Monitor** adds every core, load, swap, the growth of each disk, processes (live and by period, with a way to end one), whether each app answers, and the open ports. Numbers are kept as small integers in their own `mon_*` tables: in `logs/metrics.db`, or in MySQL once DockLiner uses it.
-- **Alerts:** logs over 1 GB, a full disk or memory, an app that does not answer, a crashed container, many wrong passwords. Limits are set on the Alerts page. A phone or browser gets them as notifications after "Turn on notifications" there (needs HTTPS; on iPhone, add DockLiner to the Home Screen first).
+- **Resource monitor:** the Dashboard shows CPU, memory, disk and network of the server and of each container, live and for up to one month. **Monitor** adds every core, load, swap, the growth of each disk, processes (live and by period; ending one asks for your password), whether each app answers, and the open ports. Numbers are kept as small integers in `mon_*` tables, a new one each week, for 31 days: in `logs/metrics.db`, or in MySQL once DockLiner uses it.
+- **Timeline:** CPU, memory, storage, disk and network over time. Go to any moment to see which programs, containers and requests used the server then, with their command, user and container. The busiest programs of every minute are recorded.
+- **Requests:** counts the requests to DockLiner and to the apps, from the logs of the containers and of nginx, Apache or Caddy on the server (other files: `DOCKLINER_ACCESS_LOGS`, separated by commas). Shows who floods the server, guesses passwords or looks for weak spots, and raises an alert.
+- **Alerts:** logs over 1 GB, a full disk or memory, an app that does not answer, a crashed container, many wrong passwords, an attack by a bot. Limits are set on the Alerts page. A phone or browser gets them as notifications after "Turn on notifications" there (needs HTTPS; on iPhone, add DockLiner to the Home Screen first).
 - **Containers and images:** containers of your projects are shown first; those of other people are under Others. Any image can be downloaded, and its files, settings and layers can be read without starting it.
 - **Files:** the administrator can browse and edit all files of the server in the panel. Deleted files go to a trash. MCP keys have no access to this.
-- **Move to MySQL:** Settings, Database copies everything to a MySQL database and restarts with it. The local file is not changed. To go back with the newest data: `python3 -m app.cli use-local-db`; if the MySQL server is gone, add `--old` to use the local file as it was before the move. A copy at any time: `python3 -m app.cli backup-db FILE`.
+- **Move to MySQL:** Settings, Database copies everything to a MySQL database and restarts with it. The local file is not changed. To go back with the newest data: `python3 main.py use-local-db`; if the MySQL server is gone, add `--old` to use the local file as it was before the move. A copy at any time: `python3 main.py backup-db FILE`.
 
 ## Remote access (MCP)
 
@@ -271,11 +243,3 @@ irm https://raw.githubusercontent.com/QudsLab/DockLiner/main/uninstall.ps1 | iex
 ```batch
 curl -fsSL https://raw.githubusercontent.com/QudsLab/DockLiner/main/uninstall.bat -o uninstall.bat && uninstall.bat
 ```
-
-## Status
-
-- **Dashboard** redesign proposal pending approval (`doc/0004.md`).
-- **Docker error diagnosis** and daemon status caching implemented.
-- **Settings** flattened to a single page.
-- **Pluggable database** (SQLite / MySQL / PostgreSQL) configured via `app/core/config.py`.
-- **Last Updated**: July 2026
