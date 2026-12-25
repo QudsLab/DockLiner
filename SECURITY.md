@@ -1,14 +1,19 @@
-# DockLiner Security Analysis
+# Security
 
-## Authentication
-- BLAKE3-512 password hashes stored in `app/core/config.py` `USERS` JSON array.
-- The default login is `root` / `qwer.1234`, which is public. Change it in Settings → Password.
-- Signed session cookie with `httponly`, `samesite="lax"`, and `secure` when served over HTTPS. Changing a password ends that user's other sessions.
-- Rate limiting: 5 login attempts per minute per IP.
+**Whoever can log in to DockLiner controls the server.** It runs as root and controls Docker. Use a strong password, put it behind HTTPS, and don't leave its own port open to the internet.
 
-## Authorization
-- Single-user model. No roles, no multi-tenant isolation.
-- All authenticated users have full access to all projects, tokens, Docker commands, and audit logs.
+## Reporting a weakness
+
+Please don't write the details in a public issue. Open one that only asks for a private contact.
+
+## Login
+
+- The first login is `root` / `qwer.1234`. It is public, so change it right away in Settings → Password.
+- Passwords are kept as BLAKE3-512 hashes in `.env`.
+- The login cookie is signed, `HttpOnly`, `SameSite=Lax`, and `Secure` over HTTPS. Changing a password ends that user's other sessions.
+- The key that signs it is random and made at the first start. Versions before 1.0.1 came with one in the repository; an install that still has it gets a new one when it starts, and everybody logs in once more.
+- 5 tries to log in per minute and address.
+- Asked for again, 10 tries in 15 minutes: before `.env` or the database login is shown or changed, before a process is ended, and before the data is moved to another database.
 
 ## Remote access (MCP)
 - `/mcp` returns 404 until an administrator creates a key, and refuses anything but HTTPS (except from the machine itself).
@@ -18,32 +23,12 @@
 - **`deploy` and `docker` amount to control of the host**: a compose file can mount any host folder, and a container may already have such a mount. `files` can read project `.env` secrets.
 - 120 calls per minute per key, 10 failed logins per minute per address. Calls and failures are written to the audit log without file contents; commands run in containers are recorded, so keep secrets out of them.
 
-## Input Validation
-- FastAPI/Pydantic validates request schemas. No SQL injection via ORM.
-- Project names must be unique (DB constraint).
-- GitHub repo URLs are stored as plain strings; no URL validation beyond `nullable=True`.
-- `RateLimitService` caps deploy attempts: 3 per minute per project per IP.
+## Known limits
 
-## Docker Security
-- Docker daemon runs on localhost only. No remote Docker host support.
-- `docker scout quickview` may expose registry login requirements in stderr (see below).
-- Container operations (stop, remove, image remove) are unrestricted once authenticated.
-- `docker system prune -f` runs automatically after every deploy — irreversible.
+- GitHub tokens and the database password are stored readable, in the database and in `.env`. Backups contain them too. Whoever can read those files can use them.
+- Every user can reach all projects, tokens and Docker commands. There are no separate teams.
+- DockLiner itself does not refuse plain HTTP for its pages. That is the job of the proxy in front of it.
 
-## Secrets Management
-- GitHub tokens stored in SQLite (`access_tokens.token`) as plaintext. No encryption at rest.
-- `.env` files written to disk in `projects/<name>/` directories.
-- `SECRET_KEY` defaults to `"change-me"` if not set via env.
+## The program you download
 
-## Known Issues
-1. **Docker Scout login leak**: `docker scout quickview` stderr may contain marketing text about Docker ID/login if not authenticated. This is returned in the security summary `output` field. Not a secret leak, but noisy.
-2. **Plaintext tokens**: `access_tokens.token` is stored in plaintext in SQLite. Anyone with DB file access can read tokens.
-3. **No HTTPS enforcement for the web UI**: put it behind an HTTPS proxy and don't expose the port directly.
-4. **Docker prune on every deploy**: `DeployService.deploy_project()` calls `DockerService.system_prune()` unconditionally. This removes unused images, networks, and volumes system-wide.
-
-## Recommendations
-- Run behind HTTPS reverse proxy (nginx/caddy) in production.
-- Encrypt `access_tokens.token` with AES-256-GCM using `SECRET_KEY` as key.
-- Remove automatic `docker system prune` or make it opt-in per project.
-- Add project-level ownership if multi-user is ever needed.
-- Sanitize `docker scout` output before returning in API responses.
+`bin.json` names the file for each system with its SHA-256. `main.py` and the upgrade refuse a file that doesn't match. Releases are built and tested on GitHub from the source in this repository.

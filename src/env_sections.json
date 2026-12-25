@@ -55,7 +55,7 @@
  ],
  [
   "Database mode",
-  "auto | test | live. auto resolves to live if any DB_LIVE_* var is set, otherwise test. SQLite is auto-migrated. Live mode with MySQL/Postgres is strict.",
+  "auto | test | live. auto resolves to live if any DB_LIVE_* var is set, otherwise test. SQLite is auto-migrated. Live mode with MySQL is strict.",
   [
    [
     "DB_MODE",
@@ -67,12 +67,12 @@
  ],
  [
   "Database type",
-  "sqlite | mysql | postgres. mysql is the canonical default. For SQLite, no further credentials are required.",
+  "sqlite | mysql. For SQLite, no further credentials are required.",
   [
    [
     "DB_TYPE",
     "sqlite",
-    "sqlite is the zero-config default; mysql/postgres require credentials",
+    "sqlite is the zero-config default; mysql requires credentials",
     true
    ]
   ]
@@ -187,7 +187,7 @@
  ],
  [
   "Driver hints",
-  "pymysql for MySQL, psycopg2 for PostgreSQL.",
+  "Not used since version 1.0.",
   [
    [
     "DB_DRIVER",
