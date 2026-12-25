@@ -119,7 +119,7 @@ fn fit(table: &str, column: &str, v: &J) -> J {
     static WIDTH: OnceLock<HashMap<(String, String), usize>> = OnceLock::new();
     let w = WIDTH.get_or_init(|| {
         let mut m = HashMap::new();
-        for part in ["app", "monitor"] { for t in schema("mysql", part) { for c in t["columns"].as_array().unwrap() {
+        for part in ["app", "monitor", "weekly"] { for t in schema("mysql", part) { for c in t["columns"].as_array().unwrap() {
             let ddl = c[1].as_str().unwrap();
             if let Some(n) = ddl.split("VARCHAR(").nth(1).and_then(|x| x.split(')').next()).and_then(|x| x.parse().ok()) { m.insert((t.s("name"), c[0].as_str().unwrap().to_string()), n); }
         } } }
@@ -134,8 +134,10 @@ impl Db {
         d.q("SELECT 1", &[])?;
         Ok(d)
     }
-    pub fn server(s: &Server) -> Res<Db> {
-        let o = mysql::OptsBuilder::new().ip_or_hostname(Some(&s.host)).tcp_port(s.port).user(Some(&s.user)).pass(Some(&s.password))
+    pub fn server(s: &Server) -> Res<Db> { Db::login(s, None) }
+    /// `socket`: the way in for an administrator the database only knows on the server itself.
+    pub fn login(s: &Server, socket: Option<&str>) -> Res<Db> {
+        let o = mysql::OptsBuilder::new().ip_or_hostname(Some(&s.host)).tcp_port(s.port).socket(socket).user(Some(&s.user)).pass(Some(&s.password))
             .db_name((!s.name.is_empty()).then_some(&s.name)).tcp_connect_timeout(Some(Duration::from_secs(8))).prefer_socket(false)
             .init(vec!["SET NAMES utf8mb4"]).stmt_cache_size(200)
             .pool_opts(mysql::PoolOpts::new().with_constraints(mysql::PoolConstraints::new(0, 30).unwrap()));
@@ -244,6 +246,13 @@ pub fn schema(kind: &str, part: &str) -> Vec<J> {
     S.get_or_init(|| serde_json::from_str(include_str!("schema.json")).unwrap())[kind][part].as_array().unwrap().clone()
 }
 
+/// The login of a database server that .env holds, in use or not.
+pub fn saved() -> Option<Server> {
+    let mode = if config::or("DB_MODE", "auto").trim().eq_ignore_ascii_case("test") && config::get("DB_TYPE").trim().eq_ignore_ascii_case("mysql") { "TEST" } else { "LIVE" };
+    let g = |k: &str, d: &str| config::or(&format!("DB_{mode}_{k}"), d);
+    let s = Server { host: g("HOST", "127.0.0.1"), port: g("PORT", "3306").trim().parse().unwrap_or(3306), user: g("USER", ""), password: g("PASSWORD", ""), name: g("NAME", "dockliner") };
+    (!s.user.is_empty() && !s.password.is_empty()).then_some(s)
+}
 /// Which database .env asks for: a file, or a server.
 pub fn wanted() -> Res<Result<PathBuf, Server>> {
     let url = config::get("DATABASE_URL");
@@ -267,6 +276,8 @@ pub fn monitor_file() -> PathBuf { config::logs_dir().join("metrics.db") }
 pub fn open() -> Res<()> {
     let d = match wanted()? { Ok(path) => Db::file(&path)?, Err(s) => wait_for(&s)? };
     if !d.tables()?.iter().any(|t| schema(d.kind(), "app").iter().any(|m| m.s("name") == *t)) { d.create("app")?; }
+    // A table that is only an addition needs no question.
+    if !d.tables()?.iter().any(|t| t == "operation_texts") { let t = schema(d.kind(), "app").into_iter().find(|t| t.s("name") == "operation_texts").unwrap(); d.with(|c| { c.ddl(&t.s("create"))?; for i in t["indexes"].as_array().unwrap() { c.ddl(i.as_str().unwrap())?; } Ok(()) })?; }
     *PENDING.write().unwrap() = d.differences()?;
     let m = if d.is_mysql() { d.clone() } else { let m = Db::file(&monitor_file())?; m.with(|c| { c.q("PRAGMA journal_mode=WAL", &[])?; c.ddl("PRAGMA synchronous=NORMAL") })?; m };
     m.create("monitor")?;

@@ -485,6 +485,13 @@ pub fn routes(r: &mut Routes) {
     // ---------- system ----------
     r.add("GET", "/api/backup", User, backup);
     r.add("GET", "/api/system/browse", User, browse);
-    r.add("GET", "/api/system/config", User, |_| Ok(json!({"path": show(real(".env")), "content": fs::read_to_string(".env").unwrap_or_else(|_| crate::env_file::refine("")), "service": upgrade::service()}).into()));
-    r.add("POST", "/api/system/config", User, |r| { write_private(Path::new(".env"), need(&r.json()?, "content")?.as_bytes()).map_err(|e| Fail::new(500, format!("Could not write .env: {e}")))?; r.audit("config_write", ".env", ""); Ok(json!({"ok": true, "path": show(real(".env"))}).into()) });
+    r.add("GET", "/api/system/config", Admin, |_| Ok(json!({"path": show(real(".env")), "service": upgrade::service()}).into()));
+    r.add("POST", "/api/system/config/open", Admin, |r| { auth::confirm(r, &r.json()?)?; r.audit("config_open", ".env", ""); Ok(json!({"content": fs::read_to_string(".env").unwrap_or_else(|_| crate::env_file::refine(""))}).into()) });
+    r.add("POST", "/api/system/config", Admin, |r| {
+        let b = r.json()?;
+        let text = need(&b, "content")?;
+        auth::confirm(r, &b)?;
+        let wrong = crate::env_file::mistakes(&text);
+        if !wrong.is_empty() { return Err(Fail { code: 400, detail: json!(wrong.join("\n")) }); }
+        write_private(Path::new(".env"), text.as_bytes()).map_err(|e| Fail::new(500, format!("Could not write .env: {e}")))?; r.audit("config_write", ".env", ""); Ok(json!({"ok": true, "path": show(real(".env"))}).into()) });
 }

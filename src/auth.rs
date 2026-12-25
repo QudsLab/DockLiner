@@ -26,6 +26,15 @@ pub fn set_password(user: &str, password: &str) -> Res<()> {
     config::set_users(users)
 }
 
+/// Things that show or change secrets, or can't be undone, ask for the password again.
+pub fn confirm(r: &crate::web::Req, b: &J) -> Res<()> {
+    let p = b.s("login_password");
+    if p.is_empty() { return Err(Fail::new(401, "Your DockLiner password is needed for this")); }
+    if !allow(&format!("confirm:{}:{}", r.user, r.ip), 10, 900) { return Err(Fail::new(429, "Too many tries. Wait 15 minutes.")); }
+    if !verify(&r.user, &p) { r.audit("password_wrong", &r.path, ""); return Err(Fail::new(403, "Wrong password")); }
+    Ok(())
+}
+
 fn secret() -> &'static [u8] {
     static KEY: OnceLock<Vec<u8>> = OnceLock::new();
     KEY.get_or_init(|| {

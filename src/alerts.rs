@@ -1,12 +1,12 @@
 //! Watches what an owner wants to hear about, and tells them once: when it begins and when it is over.
-use crate::{db, jobs, logs, monitor, owners, push, store, util::*};
+use crate::{db, jobs, logs, monitor, owners, push, store, util::*, visits};
 use serde_json::{json, Value as J};
 use std::{collections::{HashMap, HashSet}, io::{ErrorKind, Read, Write}, net::{SocketAddr, TcpStream}, time::{Duration, Instant}};
 
-const LOGS: [&str; 7] = ["operation_logs", "system_logs", "audit_logs", "error_logs", "notifications", "metrics", "deployments"];
+const LOGS: [&str; 8] = ["operation_logs", "operation_texts", "system_logs", "audit_logs", "error_logs", "notifications", "metrics", "deployments"];
 
 pub fn limits() -> J {
-    let mut l = json!({"log_gb": 1.0, "disk_percent": 90, "ram_percent": 95, "sites": true, "containers": true, "logins": true});
+    let mut l = json!({"log_gb": 1.0, "disk_percent": 90, "ram_percent": 95, "sites": true, "containers": true, "logins": true, "bots": true});
     for (k, v) in store::get("alerts").as_object().into_iter().flatten() { l[k] = v.clone(); }
     l
 }
@@ -56,12 +56,21 @@ pub fn table_sizes() -> Res<Vec<J>> {
         }
         let f = db::monitor_file();  // and what SQLite has not yet written into the file itself
         let total: i64 = [f.clone(), f.with_file_name("metrics.db-wal")].iter().filter_map(|p| p.metadata().ok()).map(|m| m.len() as i64).sum();
-        let counts = db::schema("sqlite", "monitor").iter().map(|t| { let n = t.s("name"); let c = store::val(&format!("SELECT COUNT(*) FROM {n}"), &[])?.as_i64().unwrap_or(0); Ok((n, c)) }).collect::<Res<Vec<_>>>()?;
+        let counts = db::monitor().tables()?.into_iter().map(|n| { let c = store::val(&format!("SELECT COUNT(*) FROM {n}"), &[])?.as_i64().unwrap_or(0); Ok((n, c)) }).collect::<Res<Vec<_>>>()?;
         let every = counts.iter().map(|c| c.1).sum::<i64>().max(1);
         out.extend(counts.iter().map(|(n, c)| json!({"name": n, "rows": c, "bytes": total * c / every, "kind": "monitor", "database": ""})));
     }
-    out.sort_by_key(|t| -t.i("bytes"));
-    Ok(out)
+    // The weeks of one kind are one line.
+    let mut all: Vec<J> = vec![];
+    for t in out {
+        let n = store::part_of(&t.s("name")).map(|p| format!("mon_{}", p.0)).unwrap_or(t.s("name"));
+        match all.iter_mut().find(|a| a["name"] == n.as_str() && a["database"] == t["database"]) {
+            Some(a) => for k in ["rows", "bytes"] { a[k] = json!(a.i(k) + t.i(k)); a["parts"] = json!(a.i("parts") + (k == "rows") as i64); },
+            None => { let mut t = t; t["name"] = json!(n); t["parts"] = json!(1); all.push(t); }
+        }
+    }
+    all.sort_by_key(|t| -t.i("bytes"));
+    Ok(all)
 }
 pub fn log_bytes(tables: &[J]) -> i64 { tables.iter().filter(|t| t["kind"] != "data").map(|t| t.i("bytes")).sum() }
 
@@ -80,6 +89,9 @@ pub fn clean_logs(days: i64) -> Res<J> {
         }
         gone[t] = json!(d.x(&sql, &p)?);
     }
+    let (mut sql, mut p) = ("DELETE FROM operation_texts WHERE last_at < ?".to_string(), vec![before.clone()]);
+    if !keep.is_empty() { sql += &format!(" AND op_key NOT IN ({})", vec!["?"; keep.len()].join(",")); p.extend(keep.iter().map(|k| json!(k))); }
+    gone["operation_texts"] = json!(d.x(&sql, &p)?);
     // Give the space back.
     if !d.is_mysql() { let _ = d.with(|c| c.ddl("VACUUM")); } else { for (t, n) in gone.as_object().unwrap() { if *n != 0 { let _ = d.q(&format!("OPTIMIZE TABLE {t}"), &[]); } } }
     Ok(gone)
@@ -168,6 +180,7 @@ fn check_logins() -> Res<()> {
     let n = db::main().val("SELECT COUNT(*) FROM audit_logs WHERE action IN ('login_failed','login_denied') AND timestamp >= ?", &[json!(stamp_ago(600))])?.as_i64().unwrap_or(0);
     if n >= 10 { begin("logins", "warn", &format!("{n} failed logins to DockLiner in 10 minutes"), "Someone may be guessing the password.", "/logs") } else if n == 0 { end("logins", "") } else { Ok(()) }
 }
+fn check_bots() -> Res<()> { match visits::attack()? { Some((title, body)) => begin("bots", "bad", &title, &body, "/requests"), None => end("bots", "The bot attack is over") } }
 pub fn start() {
     thread("alerts", || {
         let (mut seen, mut turn) = (Seen::default(), 0u32);
@@ -178,6 +191,7 @@ pub fn start() {
             if let Ok(found) = owners::listed() { let _ = check_sites(&mut seen, &found, lim.b("sites")); let _ = check_containers(&mut seen, &found, lim.b("containers")); }
             let _ = check_server(&mut seen, &lim);
             if lim.b("logins") { let _ = check_logins(); }
+            if lim.b("bots") { let _ = check_bots(); }
             if turn % 30 == 0 { if let Err(e) = check_logs() { logs::system("system", "error", "the size of the logs can't be read", &e.text(), None); } }
             turn += 1;
             sleep(60.0);
@@ -186,9 +200,9 @@ pub fn start() {
 }
 /// How often each app answered in a period, and how fast.
 pub fn sites(range: &str) -> Res<Vec<J>> {
-    let since = now() - monitor::span(range)?;
-    store::q("SELECT s.name_id AS nid, n.name AS name, AVG(s.up) * 100.0 AS up, AVG(CASE WHEN s.up = 1 THEN s.ms END) AS ms, MAX(s.ms) AS worst, MAX(s.ts) AS last, COUNT(*) AS looks FROM mon_check s JOIN mon_name n ON n.id = s.name_id WHERE s.ts >= ? GROUP BY s.name_id, n.name ORDER BY n.name", &[json!(since)])?.iter().map(|r| {
-        let up = store::val("SELECT up FROM mon_check WHERE name_id = ? AND ts = ?", &[r["nid"].clone(), r["last"].clone()])?;
+    let from = store::between("check", now() - monitor::span(range)?, store::EVER)?;
+    store::q(&format!("SELECT s.name_id AS nid, n.name AS name, AVG(s.up) * 100.0 AS up, AVG(CASE WHEN s.up = 1 THEN s.ms END) AS ms, MAX(s.ms) AS worst, MAX(s.ts) AS last, COUNT(*) AS looks FROM {from} JOIN mon_name n ON n.id = s.name_id GROUP BY s.name_id, n.name ORDER BY n.name"), &[])?.iter().map(|r| {
+        let up = store::val(&format!("SELECT s.up FROM {} WHERE s.name_id = ?", store::between("check", r.i("last"), r.i("last"))?), &[r["nid"].clone()])?;
         let n = r.s("name");
         let (project, port) = n.rsplit_once(':').unwrap_or((&n, "0"));
         Ok(json!({"project": project, "port": port.parse::<i64>().unwrap_or(0), "up": round(r.f("up"), 2), "ms": r.has("ms").then(|| r.f("ms").round() as i64), "ms_max": r["worst"], "last": r["last"], "now": up == 1, "looks": r["looks"]}))

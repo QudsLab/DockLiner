@@ -406,7 +406,8 @@ fn operation(a: &J) -> Res<J> {
         if f.is_some() || Instant::now() >= end { break f; }
         sleep(1.0);
     };
-    let rows = d.q("SELECT id, line FROM operation_logs WHERE project_id = ? AND op_key = ? AND id > ? ORDER BY id LIMIT 500", &[id, key, json!(after)])?;
+    let mut rows = crate::oplog::lines(id.as_i64().unwrap_or(0), key.as_str().unwrap_or(""), after)?;
+    rows.truncate(500);
     Ok(json!({"status": done.map(|f| f.s("status")).unwrap_or(if !rows.is_empty() || after > 0 { "running" } else { "no output yet" }.into()), "lines": rows.iter().map(|r| cut(&r.s("line"), 2000)).collect::<Vec<_>>(),
         "last_id": rows.last().map(|r| r.i("id")).unwrap_or(after), "more": rows.len() == 500}))
 }

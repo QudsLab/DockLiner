@@ -3,7 +3,7 @@
 //! A thread measures the server every 5 seconds. The last 10 minutes stay in memory for the live view;
 //! every minute the average and the peak are written down. Containers and the busiest processes are
 //! measured every two minutes, the disks every ten. store.rs says where the numbers go.
-use crate::{config, docker, jobs, store::{self, CONTAINER, HOST}, util::*, web::wrong};
+use crate::{config, docker, jobs, owners, store::{self, CONTAINER, HOST}, util::*, web::wrong};
 use serde_json::{json, Value as J};
 use std::{collections::{HashMap, HashSet, VecDeque}, io::{BufRead, BufReader}, path::{Path, PathBuf}, process::{Child, Stdio}, sync::{Mutex, OnceLock}, time::{Duration, Instant}};
 use sysinfo::{Networks, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind, Users};
@@ -11,7 +11,7 @@ use sysinfo::{Networks, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKin
 const TICK: i64 = 5;
 pub const CONTAINER_EVERY: i64 = 120;
 pub const DISK_EVERY: i64 = 600;
-const TOP: usize = 12;  // programs written down each time, by processor and again by memory
+const TOP: usize = 8;  // programs written down each time, by processor and again by memory
 const MAX_POINTS: i64 = 360;
 pub const RANGES: [(&str, i64); 6] = [("10m", 600), ("1h", 3600), ("6h", 21600), ("24h", 86400), ("7d", 7 * 86400), ("30d", 30 * 86400)];
 pub fn span(name: &str) -> Res<i64> { RANGES.iter().find(|r| r.0 == name).map(|r| r.1).ok_or_else(|| { let mut f = wrong("query", "range", ""); f.detail = json!("range must be one of 10m, 1h, 6h, 24h, 7d, 30d"); f }) }
@@ -117,24 +117,45 @@ fn watch_containers() {
 
 // ---------- processes and disks ----------
 
+/// Passwords in a command are not for the screen or the database.
+fn hide(cmd: &str) -> String {
+    static RE: OnceLock<regex::Regex> = OnceLock::new();
+    RE.get_or_init(|| regex::Regex::new(r"(?i)((?:pass(?:word|wd)?|token|secret|api[_-]?key|authorization)[a-z_-]*(?:=|:|\s)\s*)\S+").unwrap()).replace_all(cmd, "${1}***").into_owned()
+}
+/// The container a process runs in, as the start of its id.
+fn container_of(_pid: u32) -> String {
+    #[cfg(target_os = "linux")] {
+        static RE: OnceLock<regex::Regex> = OnceLock::new();
+        let t = std::fs::read_to_string(format!("/proc/{_pid}/cgroup")).unwrap_or_default();
+        return RE.get_or_init(|| regex::Regex::new(r"(?:docker[-/]|/)([0-9a-f]{64})").unwrap()).captures(&t).map(|c| c[1][..12].to_string()).unwrap_or_default();
+    }
+    #[cfg(not(target_os = "linux"))] String::new()
+}
+/// Puts the names of the container and its project where container_of() found an id.
+fn name_containers(found: &mut [J]) {
+    if !found.iter().any(|p| !p.s("container").is_empty()) { return; }
+    let all: HashMap<String, (J, J)> = owners::listed().unwrap_or_default().into_iter().map(|c| (cut(&c.s("id"), 12), (c["name"].clone(), c["project"].clone()))).collect();
+    for p in found { if let Some((n, q)) = all.get(&p.s("container")) { p["container"] = n.clone(); p["project"] = q.clone(); } }
+}
 /// Looks at every process. The processor share is since the last look, so the first one says 0.
-pub struct Look { sys: System, users: Users, rate: Rates, at: Instant }
+pub struct Look { sys: System, users: Users, rate: Rates, at: Instant, homes: HashMap<(u32, u64), String> }
 impl Look {
-    pub fn new() -> Look { let mut l = Look { sys: System::new(), users: Users::new_with_refreshed_list(), rate: Rates::default(), at: Instant::now() }; l.sys.refresh_memory(); l.look(); l }
+    pub fn new() -> Look { let mut l = Look { sys: System::new(), users: Users::new_with_refreshed_list(), rate: Rates::default(), at: Instant::now(), homes: HashMap::new() }; l.sys.refresh_memory(); l.look(); l }
     pub fn look(&mut self) -> Vec<J> {
         self.sys.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing().with_cpu().with_memory().with_disk_usage().with_user(UpdateKind::OnlyIfNotSet).with_cmd(UpdateKind::OnlyIfNotSet));
         if self.at.elapsed().as_secs() > 600 { self.users.refresh(); self.at = Instant::now(); }
         let (all, mut out) = (self.sys.processes(), vec![]);
         for (pid, p) in all {
             let name = p.name().to_string_lossy().into_owned();
-            if pid.as_u32() == 0 || name.is_empty() || p.thread_kind().is_some() { continue; }
+            if pid.as_u32() == 0 || name.is_empty() || p.thread_kind().is_some() || (cfg!(target_os = "linux") && p.memory() == 0) { continue; }  // a thread, or a part of the kernel
             let io = p.disk_usage();
             let user = p.user_id().and_then(|u| self.users.get_user_by_id(u)).map(|u| u.name().to_string()).unwrap_or_default();
             let cmd = p.cmd().iter().map(|c| c.to_string_lossy()).collect::<Vec<_>>().join(" ");
-            out.push(json!({"pid": pid.as_u32(), "name": name, "user": user, "command": cut(&cmd, 300), "cpu": round(p.cpu_usage() as f64 / cores() as f64, 2), "ram": p.memory(), "since": p.start_time(),
+            out.push(json!({"pid": pid.as_u32(), "name": name, "user": user, "command": hide(&cut(&cmd, 300)), "container": self.homes.entry((pid.as_u32(), p.start_time())).or_insert_with(|| container_of(pid.as_u32())).clone(), "project": "", "cpu": round(p.cpu_usage() as f64 / cores() as f64, 2), "ram": p.memory(), "since": p.start_time(),
                 "disk_read": self.rate.of(format!("{pid}:r"), Some(io.total_read_bytes as f64)), "disk_write": self.rate.of(format!("{pid}:w"), Some(io.total_written_bytes as f64))}));
         }
         let alive: HashSet<String> = all.keys().map(|p| p.to_string()).collect();
+        self.homes.retain(|k, _| all.contains_key(&sysinfo::Pid::from_u32(k.0)));
         self.rate.0.retain(|k, _| alive.contains(k.split(':').next().unwrap()));
         out
     }
@@ -151,6 +172,18 @@ pub fn grouped(found: &[J]) -> Vec<J> {
     }
     order.iter().map(|n| by.remove(n).unwrap()).collect()
 }
+/// The same, but apart for each user, command and container. `pid` is that of the busiest.
+fn apart(found: &[J]) -> Vec<J> {
+    let mut by: HashMap<[String; 4], J> = HashMap::new();
+    for p in found {
+        let g = by.entry(["name", "user", "command", "container"].map(|k| p.s(k))).or_insert_with(|| { let mut g = p.clone(); for k in ["count", "ram", "cpu", "disk_read", "disk_write", "top"] { g[k] = json!(0); } g });
+        g["count"] = json!(g.i("count") + 1);
+        g["ram"] = json!(g.i("ram") + p.i("ram"));
+        for k in ["cpu", "disk_read", "disk_write"] { g[k] = json!(g.f(k) + p.f(k)); }
+        if p.f("cpu") >= g.f("top") { g["top"] = p["cpu"].clone(); g["pid"] = p["pid"].clone(); }
+    }
+    by.into_values().collect()
+}
 /// The `n` busiest for each of these columns, each once.
 pub fn busiest(found: &[J], by: &[&str], n: usize) -> Vec<J> {
     let mut keep = HashSet::new();
@@ -161,7 +194,7 @@ pub fn processes() -> Vec<J> {
     static SEEN: Mutex<Option<(Look, Instant, Vec<J>)>> = Mutex::new(None);
     let mut g = SEEN.lock().unwrap();
     let s = g.get_or_insert_with(|| { let l = Look::new(); sleep(0.3); (l, Instant::now() - Duration::from_secs(9), vec![]) });
-    if s.1.elapsed().as_secs_f64() > 1.5 { s.2 = s.0.look(); s.1 = Instant::now(); }
+    if s.1.elapsed().as_secs_f64() > 1.5 { s.2 = s.0.look(); name_containers(&mut s.2); s.1 = Instant::now(); }
     s.2.clone()
 }
 pub fn disks() -> Vec<J> {
@@ -183,10 +216,13 @@ pub fn disks() -> Vec<J> {
 fn watch_processes() {
     let (mut l, mut disk_at) = (Look::new(), None::<Instant>);
     loop {
-        sleep(120.0);
-        let ts = now() / 120 * 120;
-        let mut top = busiest(&grouped(&l.look()), &["cpu", "ram"], TOP);
-        for t in &mut top { t["ts"] = json!(ts); }
+        sleep(60.0);
+        let ts = now() / 60 * 60;
+        let all = apart(&l.look());
+        let mut top = busiest(&all, &["cpu", "ram"], TOP);
+        for p in busiest(&all, &["disk_read", "disk_write"], TOP / 2) { if p.f("disk_read") + p.f("disk_write") > 10240.0 && !top.contains(&p) { top.push(p); } }
+        name_containers(&mut top);
+        for t in &mut top { t["ts"] = json!(ts); t["who"] = json!(store::who_id(t).unwrap_or(0)); }
         let _ = store::save("process", &top);
         if disk_at.is_none_or(|d| d.elapsed().as_secs() as i64 >= DISK_EVERY) {
             disk_at = Some(Instant::now());
@@ -284,19 +320,19 @@ pub fn history(name: &str, container: &str) -> Res<J> {
         points = LIVE.lock().unwrap().iter().map(|(t, m)| J::Array(std::iter::once(json!(t)).chain(HOST.iter().map(|k| store::num(&m[k.trim_end_matches("_max")]))).collect())).collect();
     } else {
         step = (span / MAX_POINTS).max(if container.is_empty() { 60 } else { CONTAINER_EVERY });
-        points = store::series(if container.is_empty() { "host" } else { "container" }, container, now - span, step)?;
+        points = store::series(if container.is_empty() { "host" } else { "container" }, container, now - span, store::EVER, step)?;
     }
     let cols: Vec<&str> = std::iter::once("ts").chain(columns.iter().copied()).collect();
-    Ok(json!({"range": name, "from": now - span, "to": now, "step": step, "recorded_since": store::val("SELECT MIN(ts) FROM mon_host", &[])?, "columns": cols, "points": points, "keep_days": store::KEEP_DAYS}))
+    Ok(json!({"range": name, "from": now - span, "to": now, "step": step, "recorded_since": store::val(&format!("SELECT MIN(s.ts) FROM {}", store::between("host", 0, store::EVER)?), &[])?, "columns": cols, "points": points, "keep_days": store::KEEP_DAYS}))
 }
 pub fn containers(name: &str) -> Res<Vec<J>> { store::summary("container", now() - span(name)?.max(CONTAINER_EVERY * 3), "AVG(s.ram)") }
 /// What used the server most in a period. A program counts as 0 when it was not among the busiest, so one
 /// short burst does not come before something that is always busy.
-pub fn top_processes(name: &str, by: &str) -> Res<Vec<J>> {
-    let since = json!(now() - span(name)?.max(360));
-    let looks = store::val("SELECT COUNT(DISTINCT ts) FROM mon_process WHERE ts >= ?", &[since.clone()])?.as_f64().unwrap_or(0.0).max(1.0);
+pub fn top_processes(since: i64, until: i64, by: &str) -> Res<Vec<J>> {
+    let from = store::between("process", since, until)?;
+    let looks = store::val(&format!("SELECT COUNT(DISTINCT s.ts) FROM {from}"), &[])?.as_f64().unwrap_or(0.0).max(1.0);
     let by = if ["cpu", "ram", "disk_read", "disk_write"].contains(&by) { by } else { "cpu" };
-    let rows = store::q(&format!("SELECT n.name AS name, SUM(s.cpu) / 100.0 AS cpu, MAX(s.cpu) / 100.0 AS cpu_max, SUM(s.ram) AS ram, MAX(s.ram) AS ram_max, SUM(s.disk_read) AS disk_read, SUM(s.disk_write) AS disk_write, MAX(s.`count`) AS `count`, MAX(s.ts) AS last_seen FROM mon_process s JOIN mon_name n ON n.id = s.name_id WHERE s.ts >= ? GROUP BY n.id, n.name ORDER BY SUM(s.{by}) DESC LIMIT 25"), &[since])?;
+    let rows = store::q(&format!("SELECT n.name AS name, SUM(s.cpu) / 100.0 AS cpu, MAX(s.cpu) / 100.0 AS cpu_max, SUM(s.ram) AS ram, MAX(s.ram) AS ram_max, SUM(s.disk_read) AS disk_read, SUM(s.disk_write) AS disk_write, MAX(s.`count`) AS `count`, MAX(s.ts) AS last_seen FROM {from} JOIN mon_name n ON n.id = s.name_id GROUP BY n.id, n.name ORDER BY SUM(s.{by}) DESC LIMIT 25"), &[])?;
     let share = |r: &J, k: &str| round(r.f(k) / looks, 2);
     Ok(rows.iter().map(|r| json!({"name": r["name"], "cpu": share(r, "cpu"), "cpu_max": r.f("cpu_max"), "ram": share(r, "ram"), "ram_max": r.i("ram_max"), "disk_read": share(r, "disk_read"), "disk_write": share(r, "disk_write"), "count": r["count"], "last_seen": r["last_seen"]})).collect())
 }

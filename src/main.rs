@@ -18,6 +18,7 @@ mod mcp;
 mod misc;
 mod monitor;
 mod net;
+mod oplog;
 mod owners;
 mod pages;
 mod projects;
@@ -28,6 +29,8 @@ mod store;
 mod proxy;
 mod upgrade;
 mod util;
+mod timeline;
+mod visits;
 mod web;
 
 use serde_json::json;
@@ -72,6 +75,7 @@ fn serve() -> Res<()> {
     };
     let app = axum::Router::new().fallback(web::serve).with_state(Arc::new(r)).layer(CompressionLayer::new().quality(CompressionLevel::Precise(5)).compress_when(SizeAbove::new(1000).and(small)));
     let (host, port) = (config::hosts().remove(0), config::port()?);
+    config::IN_USE.store(port, std::sync::atomic::Ordering::Relaxed);
     let at: SocketAddr = (host.as_str(), port).to_socket_addrs().ok().and_then(|mut a| a.next()).ok_or(Fail::new(500, format!("DOCKLINER_HOST={host} is not an address of this server")))?;
     tokio::runtime::Builder::new_multi_thread().worker_threads(2).max_blocking_threads(256).enable_all().build()?.block_on(async move {
         let l = tokio::net::TcpListener::bind(at).await.map_err(|e| Fail::new(500, format!("Can't listen on {at}: {e}")))?;
@@ -98,6 +102,8 @@ fn begin() {
     downloads::keep_clean();
     monitor::start();
     alerts::start();
+    oplog::start();
+    visits::start();
     images::sweep();
 }
 /// Nothing can still run after a restart: say so where somebody waits for the end.

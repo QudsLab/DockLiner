@@ -1,6 +1,6 @@
 //! The web server around the handlers. A handler is a plain function that may take its time: it runs in a
 //! thread of its own, so nothing here has to be asynchronous.
-use crate::{auth, db, logs, util::*};
+use crate::{auth, db, logs, util::*, visits};
 use axum::{body::Body, extract::{ConnectInfo, Request, State}, http::{header, HeaderMap, HeaderName, HeaderValue, StatusCode}, response::Response};
 use bytes::Bytes;
 use futures_util::StreamExt;
@@ -44,8 +44,6 @@ impl Resp {
 pub struct Tx(Sender<Bytes>);
 impl Tx {
     pub fn send(&self, s: impl Into<Bytes>) -> bool { self.0.blocking_send(s.into()).is_ok() }
-    pub fn event(&self, v: &J) -> bool { self.send(format!("data: {v}\n\n")) }
-    pub fn gone(&self) -> bool { self.0.is_closed() }
 }
 
 impl Req {
@@ -63,8 +61,6 @@ impl Req {
         if self.body.is_empty() { return Err(wrong("body", "", "Field required")); }
         match serde_json::from_slice::<J>(&self.body) { Ok(v) if v.is_object() => Ok(v), Ok(_) => Err(wrong("body", "", "Input should be an object")), Err(e) => Err(wrong("body", "", &format!("JSON decode error: {e}"))) }
     }
-    /// The same, but nothing at all is fine too.
-    pub fn json_opt(&self) -> Res<J> { if self.body.is_empty() { Ok(json!({})) } else { self.json() } }
     pub fn audit(&self, action: &str, target: &str, details: &str) { logs::audit(action, target, details, &self.user, &self.ip, &self.agent()); }
 }
 /// 422 in the form the pages know.
@@ -133,7 +129,24 @@ fn origin(peer: SocketAddr, h: &HeaderMap) -> (String, bool) {
     (forwarded.unwrap_or(ip.to_string()), get("x-forwarded-proto").trim() == "https")
 }
 
-pub async fn serve(State(routes): State<Arc<Routes>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request) -> Response {
+/// Every request is counted, whatever became of it.
+pub async fn serve(state: State<Arc<Routes>>, peer: ConnectInfo<SocketAddr>, req: Request) -> Response {
+    let (mut h, known) = visit(peer.0, &req);
+    let quiet = h.path.starts_with("/static/") || h.path == "/api/ping";
+    let a = answer(state, peer, req).await;
+    h.code = a.status().as_u16();
+    if !quiet { visits::count("DockLiner", now(), &h, known); }
+    a
+}
+fn visit(peer: SocketAddr, req: &Request) -> (visits::Hit, bool) {
+    let get = |n: &str| req.headers().get(n).and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
+    let (mut ip, _) = origin(peer, req.headers());
+    if peer.ip().to_canonical().is_loopback() { let cf = get("cf-connecting-ip"); if cf.parse::<std::net::IpAddr>().is_ok() { ip = cf; } }
+    let known = cookies(req.headers()).get("dockliner_user").and_then(|c| auth::read_session(c)).is_some();
+    let h = visits::Hit { ip, method: req.method().to_string(), path: req.uri().path_and_query().map(|p| p.to_string()).unwrap_or_default(), code: 0, agent: get("user-agent") };
+    (h, known)
+}
+async fn answer(State(routes): State<Arc<Routes>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request) -> Response {
     let (parts, body) = req.into_parts();
     let (method, path) = (parts.method.to_string(), parts.uri.path().to_string());
     let (ip, https) = origin(peer, &parts.headers);

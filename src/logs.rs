@@ -6,9 +6,6 @@ use std::io::Write;
 pub fn system(source: &str, level: &str, message: &str, details: &str, project: Option<i64>) {
     let _ = db::main().insert("system_logs", json!({"source": source, "level": level, "message": message, "details": details, "project_id": project, "created_at": stamp()}));
 }
-pub fn docker(what: &str, ok: bool, output: &str, project: Option<i64>) {
-    system("docker", if ok { "info" } else { "error" }, &format!("docker {what}: {}", if ok { "OK" } else { "FAILED" }), &cut(output, 4000), project);
-}
 pub fn audit(action: &str, target: &str, details: &str, user: &str, ip: &str, agent: &str) {
     let _ = db::main().insert("audit_logs", json!({"user": user, "action": action, "target": target, "ip": ip, "user_agent": agent, "timestamp": stamp(), "details": details}));
 }

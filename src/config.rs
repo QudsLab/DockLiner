@@ -9,6 +9,8 @@ pub const PORTS: &str = "50021,50023,50033,50047,50051,50053,50069,50077,50087,5
 /// The hash of the password in the README.
 pub const DEFAULT_HASH: &str = "9aa0a2b0f48247f8be3983b37fdbc13a4128da84d4a68ff6690d0202d8883c926f258640f9d8fad34f4b625043195da367307f04274618e734f7b5bf5641a663";
 
+/// The port this server listens on.
+pub static IN_USE: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(0);
 static VALUES: RwLock<Option<HashMap<String, String>>> = RwLock::new(None);
 static USERS: RwLock<Vec<J>> = RwLock::new(Vec::new());
 

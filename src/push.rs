@@ -47,7 +47,7 @@ fn encrypt(data: &[u8], p256dh: &str, auth: &str, mine: SecretKey, salt: [u8; 16
     let shared = ecdh::diffie_hellman(mine.to_nonzero_scalar(), their_key.as_affine());
     let secret = derive(&unb64(auth)?, &[b"WebPush: info\0".as_slice(), &theirs, &me].concat(), 32, shared.raw_secret_bytes());
     let (key, nonce) = (derive(&salt, b"Content-Encoding: aes128gcm\0", 16, &secret), derive(&salt, b"Content-Encoding: nonce\0", 12, &secret));
-    let sealed = Aes128Gcm::new_from_slice(&key).unwrap().encrypt(aes_gcm::Nonce::from_slice(&nonce), [data, &[2]].concat().as_slice()).map_err(|_| Fail::new(500, "could not encrypt"))?;
+    let sealed = Aes128Gcm::new_from_slice(&key).unwrap().encrypt(nonce[..].into(), [data, &[2]].concat().as_slice()).map_err(|_| Fail::new(500, "could not encrypt"))?;
     Ok([&salt[..], &4096u32.to_be_bytes(), &[me.len() as u8], &me, &sealed].concat())
 }
 fn authorization(endpoint: &str) -> Res<String> {

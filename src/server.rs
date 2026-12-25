@@ -1,5 +1,5 @@
 //! The API of the server itself: containers and images, monitoring and alerts, its database and its files.
-use crate::{alerts, auth, db::{self, Server}, dbmove, files, images, monitor, owners, push, store, upgrade, util::*, web::{Who::*, *}};
+use crate::{alerts, auth, db::{self, Server}, dbmove, files, images, monitor, owners, push, store, timeline, upgrade, util::*, visits, web::{Who::*, *}};
 use serde_json::{json, Value as J};
 use std::{collections::HashMap, path::Path};
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, Signal, System, UpdateKind};
@@ -15,9 +15,19 @@ fn within(b: &J, k: &str, default: f64, low: f64, high: f64) -> Res<f64> {
 }
 fn asked(r: &Req, k: &str) -> Res<String> { r.query.get(k).cloned().ok_or_else(|| wrong("query", k, "Field required")) }
 
+/// ?from=&to= in seconds, or ?range=. Not more than the month that is kept.
+fn period(r: &Req) -> Res<(i64, i64)> {
+    let t = now();
+    if !r.query.contains_key("from") { return Ok((t - monitor::span(&r.arg_or("range", "24h"))?, t)); }
+    let (a, b) = (r.arg_i("from", 0)?.max(t - (store::KEEP_DAYS + 1) * 86400), r.arg_i("to", t)?.min(t));
+    if b - a < 60 { return Err(wrong("query", "to", "The period has to be at least a minute")); }
+    Ok((a, b))
+}
+
 // ---------- processes and ports ----------
 
 fn end_process(r: &Req) -> Answer {
+    auth::confirm(r, &r.json()?)?;
     let pid = r.id("pid")?;
     let mut s = System::new();
     s.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing().with_user(UpdateKind::Never));
@@ -66,7 +76,7 @@ fn database(_: &Req) -> Answer {
         Ok(p) => (json!({"server": "", "name": show(real(p)), "user": ""}), "SELECT sqlite_version()"),
         Err(_) => (json!({"server": "", "name": "", "user": ""}), "SELECT sqlite_version()"),
     };
-    for (k, v) in [("kind", json!(d.kind())), ("version", json!(d.val(sql, &[])?.as_str().unwrap_or("").split(' ').next())), ("log_bytes", json!(alerts::log_bytes(&tables))), ("tables", J::Array(tables)), ("log_limit_gb", alerts::limits()["log_gb"].clone()), ("move", dbmove::status()), ("locked", json!(auth::default_password()))] { o[k] = v; }
+    for (k, v) in [("kind", json!(d.kind())), ("version", json!(d.val(sql, &[])?.as_str().unwrap_or("").split(' ').next())), ("log_bytes", json!(alerts::log_bytes(&tables))), ("tables", J::Array(tables)), ("log_limit_gb", alerts::limits()["log_gb"].clone()), ("move", dbmove::status()), ("saved", json!(db::saved().is_some())), ("locked", json!(auth::default_password()))] { o[k] = v; }
     Ok(o.into())
 }
 
@@ -100,15 +110,22 @@ pub fn routes(r: &mut Routes) {
     // ---------- monitoring ----------
     r.add("GET", "/api/server/now", User, |_| Ok(monitor::right_now().into()));
     r.add("GET", "/api/server/processes", User, |_| { let p = monitor::processes(); Ok(json!({"total": p.len(), "processes": monitor::busiest(&p, &["cpu", "ram", "disk_read", "disk_write"], 40)}).into()) });
-    r.add("GET", "/api/server/processes/history", User, |r| Ok(json!({"processes": monitor::top_processes(&r.arg_or("range", "24h"), &r.arg_or("by", "cpu"))?}).into()));
+    r.add("GET", "/api/server/processes/history", User, |r| Ok(json!({"processes": monitor::top_processes(now() - monitor::span(&r.arg_or("range", "24h"))?.max(360), store::EVER, &r.arg_or("by", "cpu"))?}).into()));
     r.add("POST", "/api/server/processes/{pid}/end", Owner, end_process);
     r.add("GET", "/api/server/ports", User, ports);
     r.add("GET", "/api/server/sites", User, |r| Ok(json!({"sites": alerts::sites(&r.arg_or("range", "24h"))?}).into()));
     r.add("GET", "/api/server/disks/history", User, |r| {
         let span = monitor::span(&r.arg_or("range", "30d"))?;
-        let one = |d: J| Ok(json!({"name": d["name"], "points": store::series("disk", &d.s("name"), now() - span, monitor::DISK_EVERY.max(span / 200))?}));
+        let one = |d: J| Ok(json!({"name": d["name"], "points": store::series("disk", &d.s("name"), now() - span, store::EVER, monitor::DISK_EVERY.max(span / 200))?}));
         Ok(json!({"disks": monitor::disks().into_iter().map(one).collect::<Res<Vec<_>>>()?}).into())
     });
+    // ---------- timeline and requests ----------
+    r.add("GET", "/api/server/timeline", User, |r| { let (a, b) = period(r)?; Ok(timeline::overview(a, b)?.into()) });
+    r.add("GET", "/api/server/timeline/at", User, |r| Ok(timeline::at(r.arg_i("ts", now())?, r.arg_i("step", 60)?.clamp(60, 86400), &r.arg_or("by", "cpu"))?.into()));
+    r.add("GET", "/api/server/timeline/most", User, |r| { let (a, b) = period(r)?; Ok(json!({"processes": monitor::top_processes(a, b, &r.arg_or("by", "cpu"))?}).into()) });
+    r.add("GET", "/api/server/timeline/program", User, |r| { let (a, b) = period(r)?; Ok(timeline::program(&asked(r, "name")?, a, b)?.into()) });
+    r.add("GET", "/api/server/requests", User, |r| Ok(visits::report(&r.arg_or("range", "24h"))?.into()));
+    r.add("GET", "/api/server/requests/visitor", User, |r| Ok(visits::visitor(&asked(r, "ip")?, &r.arg_or("range", "24h"))?.into()));
     // ---------- alerts ----------
     r.add("GET", "/api/server/alerts", User, |_| Ok(json!({"alerts": alerts::recent()?, "limits": alerts::limits(), "devices": push::devices()?}).into()));
     r.add("GET", "/api/server/alerts/count", User, |_| Ok(json!({"unseen": alerts::unseen()?}).into()));
@@ -116,7 +133,7 @@ pub fn routes(r: &mut Routes) {
     r.add("POST", "/api/server/alerts/limits", Admin, |r| {
         let b = r.json()?;
         let on = |k: &str| !b.has(k) || b.b(k);
-        store::put("alerts", &json!({"log_gb": within(&b, "log_gb", 1.0, 0.01, 10000.0)?, "disk_percent": within(&b, "disk_percent", 90.0, 10.0, 99.0)? as i64, "ram_percent": within(&b, "ram_percent", 95.0, 10.0, 100.0)? as i64, "sites": on("sites"), "containers": on("containers"), "logins": on("logins")}))?;
+        store::put("alerts", &json!({"log_gb": within(&b, "log_gb", 1.0, 0.01, 10000.0)?, "disk_percent": within(&b, "disk_percent", 90.0, 10.0, 99.0)? as i64, "ram_percent": within(&b, "ram_percent", 95.0, 10.0, 100.0)? as i64, "sites": on("sites"), "containers": on("containers"), "logins": on("logins"), "bots": on("bots")}))?;
         r.audit("alert_limits", "", "");
         thread("check logs", || { let _ = alerts::check_logs(); });
         Ok(ok().into())
@@ -130,13 +147,34 @@ pub fn routes(r: &mut Routes) {
     r.add("POST", "/api/server/database/test", Owner, |r| {
         let b = r.json()?;
         let (s, admin) = (connection(&b)?, text(&b, "admin", Some(""), 80)?);
-        if !admin.is_empty() { dbmove::create(&s, &admin, &text(&b, "admin_password", Some(""), 200)?).map_err(plain)?; }
+        if !admin.is_empty() { dbmove::create(&s, &admin, &text(&b, "admin_password", Some(""), 200)?)?; }
         let mut o = dbmove::check(&s).map_err(plain)?;
         o["ok"] = json!(true);
         Ok(o.into())
     });
+    r.add("POST", "/api/server/database/login", Admin, |r| {
+        auth::confirm(r, &r.json()?)?;
+        r.audit("database_login_shown", "", "");
+        Ok(match db::saved() { None => json!({"saved": false}), Some(s) => json!({"saved": true, "host": s.host, "port": s.port, "name": s.name, "user": s.user, "password": s.password}) }.into())
+    });
+    r.add("POST", "/api/server/database/login/save", Owner, |r| {
+        let b = r.json()?;
+        auth::confirm(r, &b)?;
+        let s = connection(&b)?;
+        let used = db::main().is_mysql();
+        if used {
+            // A login that doesn't work would keep DockLiner from starting.
+            let there = dbmove::check(&s).map_err(plain)?;
+            if there.i("rows") == 0 { return bad("This login works, but that database holds nothing of DockLiner, so it is not used."); }
+        }
+        dbmove::save_login(&s)?;
+        r.audit("database_login", &format!("{}:{}/{}", s.host, s.port, s.name), "");
+        if used { thread("restart", || { sleep(1.0); if let Err(e) = upgrade::restart() { eprintln!("[DockLiner] {e}"); } }); }
+        Ok(json!({"ok": true, "restart": used}).into())
+    });
     r.add("POST", "/api/server/database/move", Owner, |r| {
         let b = r.json()?;
+        auth::confirm(r, &b)?;
         if db::main().is_mysql() { return conflict("DockLiner uses a database server already"); }
         let s = connection(&b)?;
         let there = dbmove::check(&s).map_err(plain)?;

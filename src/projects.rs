@@ -1,5 +1,5 @@
 //! Projects: their rows, states, files and the operations the pages start.
-use crate::{backup, config, db, deploy, docker, jobs::{self, FINAL}, util::*, web::*};
+use crate::{oplog, backup, config, db, deploy, docker, jobs::{self, FINAL}, util::*, web::*};
 use serde_json::{json, Value as J};
 use std::{collections::HashMap, fs, path::{Path, PathBuf}, sync::{Arc, Mutex}, time::{Duration, Instant}};
 use Who::*;
@@ -280,7 +280,7 @@ fn remove(r: &Req) -> Answer {
         jobs::shield("deleting the project", || {
             if p.opt("deploy_path").is_some() && real(p.path()) != real(config::projects_dir()) { remove_tree(&p.path()); }
             backup::retire(&p)?;
-            db::main().tx(|c| { for t in ["deployments", "operation_logs", "health_checks"] { c.x(&format!("DELETE FROM {t} WHERE project_id = ?"), &[json!(p.id())])?; } c.x("DELETE FROM projects WHERE id = ?", &[json!(p.id())]) })
+            db::main().tx(|c| { for t in ["deployments", "operation_logs", "operation_texts", "health_checks"] { c.x(&format!("DELETE FROM {t} WHERE project_id = ?"), &[json!(p.id())])?; } c.x("DELETE FROM projects WHERE id = ?", &[json!(p.id())]) })
         })
     })?;
     r.audit("project_delete", &p.name(), "");
@@ -331,7 +331,7 @@ fn follow(r: &Req) -> Answer {
     Ok(Resp::stream("text/event-stream; charset=utf-8", move |tx| {
         let end = Instant::now() + Duration::from_secs(600);
         while Instant::now() < end {
-            let Ok(rows) = db::main().q("SELECT id, line, status FROM operation_logs WHERE project_id = ? AND op_key = ? AND id > ? ORDER BY id", &[json!(id), json!(key), json!(last)]) else { return };
+            let Ok(rows) = (if last == 0 { oplog::lines(id, &key, 0) } else { db::main().q("SELECT id, line, status FROM operation_logs WHERE project_id = ? AND op_key = ? AND id > ? ORDER BY id", &[json!(id), json!(key), json!(last)]) }) else { return };
             for x in &rows {
                 last = x.i("id");
                 if !tx.send(format!("id: {last}\ndata: {}\n\n", json!({"line": x["line"], "status": x["status"]}))) { return; }
@@ -352,14 +352,16 @@ fn operations(r: &Req) -> Answer {
     let mut out = vec![];
     for x in rows {
         let s = db::main().val("SELECT status FROM operation_logs WHERE id = ?", &[x["last_id"].clone()])?;
-        out.push(json!({"op_key": x["op_key"], "op_type": x["op_type"], "last_at": iso(&x["last_at"]).as_str().map(|t| format!("{t}Z")), "line_count": x["line_count"], "status": s}));
+        out.push(json!({"op_key": x["op_key"], "op_type": x["op_type"], "last_at": iso(&x["last_at"]).as_str().map(|t| format!("{t}Z")), "line_count": x.i("line_count") + oplog::packed(r.id("pid")?, &x.s("op_key"))?, "status": s}));
     }
     Ok(J::Array(out).into())
 }
 fn operation(r: &Req) -> Answer {
-    let rows = db::main().rows("operation_logs", "WHERE project_id = ? AND op_key = ? ORDER BY id", &[json!(r.id("pid")?), json!(r.part("op_key"))])?;
+    let (id, key) = (r.id("pid")?, r.part("op_key"));
+    let kind = db::main().val("SELECT op_type FROM operation_logs WHERE project_id = ? AND op_key = ? LIMIT 1", &[json!(id), json!(key)])?;
+    let rows = oplog::lines(id, &key, 0)?;
     let Some(last) = rows.last() else { return missing("Not found") };
-    Ok(json!({"op_key": r.part("op_key"), "op_type": rows[0]["op_type"], "status": last["status"], "line_count": rows.len(), "lines": rows.iter().map(|x| json!({"id": x["id"], "line": x["line"], "status": x["status"], "created_at": x["created_at"]})).collect::<Vec<_>>()}).into())
+    Ok(json!({"op_key": r.part("op_key"), "op_type": kind, "status": last["status"], "line_count": rows.len(), "lines": rows.iter().map(|x| json!({"id": x["id"], "line": x["line"], "status": x["status"], "created_at": iso(&x["created_at"])})).collect::<Vec<_>>()}).into())
 }
 fn exec(r: &Req) -> Answer {
     let p = open(r)?;
@@ -499,12 +501,12 @@ pub fn routes(r: &mut Routes) {
         let d = db::main();
         let Some(x) = d.one("SELECT * FROM operation_logs WHERE project_id = ? AND op_type = 'build' ORDER BY id DESC LIMIT 1", &[json!(Project::get(r.id("pid")?)?.id())])? else { return Ok(json!({"exists": false}).into()) };
         let n = d.val("SELECT COUNT(*) FROM operation_logs WHERE project_id = ? AND op_key = ?", &[x["project_id"].clone(), x["op_key"].clone()])?;
-        Ok(json!({"exists": true, "op_key": x["op_key"], "status": x["status"], "last_at": iso(&x["created_at"]), "line_count": n}).into())
+        Ok(json!({"exists": true, "op_key": x["op_key"], "status": x["status"], "last_at": iso(&x["created_at"]), "line_count": n.as_i64().unwrap_or(0) + oplog::packed(x.i("project_id"), &x.s("op_key"))?}).into())
     });
     r.add("GET", "/api/projects/{pid}/op-log", User, follow);
     r.add("GET", "/api/projects/{pid}/operations", User, operations);
     r.add("GET", "/api/projects/{pid}/operations/{op_key}", User, operation);
-    r.add("DELETE", "/api/projects/{pid}/operations/{op_key}", User, |r| { db::main().x("DELETE FROM operation_logs WHERE project_id = ? AND op_key = ?", &[json!(Project::get(r.id("pid")?)?.id()), json!(r.part("op_key"))])?; Ok(ok().into()) });
+    r.add("DELETE", "/api/projects/{pid}/operations/{op_key}", User, |r| { oplog::delete(Project::get(r.id("pid")?)?.id(), &r.part("op_key"))?; Ok(ok().into()) });
     r.add("GET", "/api/projects/{pid}/deploy-preview", User, |r| Ok(json!({"commands": deploy::preview(&Project::get(r.id("pid")?)?, false)}).into()));
     r.add("GET", "/api/projects/{pid}/build-preview", User, |r| Ok(json!({"commands": deploy::preview(&Project::get(r.id("pid")?)?, true)}).into()));
     r.add("GET", "/api/projects/{pid}/deployments", User, |r| deployments(r, 1000));

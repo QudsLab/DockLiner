@@ -157,7 +157,7 @@ fn install(s: &mut J) -> Res<()> {
     say(s, "applying update and restarting...");
     let host = config::hosts().remove(0);
     let host = match host.as_str() { "" | "0.0.0.0" | "::" => "127.0.0.1".into(), h if h.contains(':') => format!("[{h}]"), h => h.to_string() };
-    s["ping"] = json!(format!("http://{host}:{}/api/ping", config::port()?));
+    s["ping"] = json!(format!("http://{host}:{}/api/ping", config::IN_USE.load(std::sync::atomic::Ordering::Relaxed)));
     write(s);
     let helper = [py, show(real("scripts/self_update.py")), up, std::process::id().to_string()];
     jobs::shield("putting the new version in place", || {

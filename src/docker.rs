@@ -78,7 +78,6 @@ pub fn images() -> Vec<J> { list("images", &["images", "--format", "{{json .}}"]
 pub fn networks() -> Vec<J> { list("networks", &["network", "ls", "--format", "{{json .}}"], 2.0) }
 pub fn volumes() -> Vec<J> { list("volumes", &["volume", "ls", "--format", "{{json .}}"], 2.0) }
 pub fn stats() -> Vec<J> { list("stats", &["stats", "--no-stream", "--format", "{{json .}}"], 3.0) }
-pub fn info() -> J { if let Some(v) = cached("info", 5.0) { return v; } let d = run(&["info", "--format", "{{json .}}"], None, 15.0); serde_json::from_str(d.out.trim()).ok().filter(|_| d.ok()).map(|v| keep("info", v)).unwrap_or(json!({})) }
 pub fn inspect(ids: &[&str]) -> Vec<J> {
     if ids.is_empty() { return vec![]; }
     let d = run(&[&["inspect"], ids].concat(), None, 30.0);
