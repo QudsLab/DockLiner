@@ -188,13 +188,8 @@ a[href].btn-secondary:hover { background:var(--surface-cream-strong); }
 }
 
 /* Nav */
-.nav-bar { display:flex; align-items:center; justify-content:space-between; padding:0 24px; height:64px; background:var(--surface-soft); border-bottom:1px solid var(--hairline); position:sticky; top:0; z-index:50; }
 .nav-brand { display:flex; align-items:center; gap:10px; font-family:var(--font-display); font-size:22px; color:var(--ink); }
 .nav-brand .brand-text span { color:var(--primary); }
-.nav-links { display:flex; gap:18px; align-items:baseline; }
-.nav-link { color:var(--muted); text-decoration:none; font-size:13px; font-weight:500; letter-spacing:0.5px; padding:6px 0; display:flex; align-items:baseline; gap:6px; }
-.nav-link svg { width:16px; height:16px; fill:currentColor; flex-shrink:0; position:relative; top:2px; }
-.nav-link:hover, .nav-link-active { color:var(--ink); }
 
 /* Preset theme card previews — theme-aware so light mode isn’t dark-only */
 .preset-grid { display:grid; grid-template-columns:repeat(3, minmax(0, 1fr)); gap:14px; margin-bottom:24px; }

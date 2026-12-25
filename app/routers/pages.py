@@ -1,9 +1,10 @@
 from fastapi import APIRouter, Request, Depends, HTTPException
-from fastapi.responses import HTMLResponse
+from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.templating import Jinja2Templates
 from sqlalchemy.orm import Session
 from app.core.db import get_db
 from app.core.assets import static_url
+from app.core.nav import nav
 from app.core.auth import require_auth
 from app.models.project import Project, Deployment, AccessToken, Download, SystemLog
 from app.services.dockliner_service import DockLinerService
@@ -16,6 +17,7 @@ import urllib.parse
 router = APIRouter()
 templates = Jinja2Templates(directory="app/templates")
 templates.env.globals["static_url"] = static_url
+templates.env.globals["nav"] = nav
 
 @router.get("/login", response_class=HTMLResponse)
 def login_page(request: Request):
@@ -147,13 +149,7 @@ def settings_page(request: Request, db: Session = Depends(get_db), user: str = D
 
 @router.get("/settings/database", response_class=HTMLResponse)
 def settings_database_page(request: Request, db: Session = Depends(get_db), user: str = Depends(require_auth)):
-    from app.core.db import Base
-    from app.services.migration_service import MigrationService
-    return templates.TemplateResponse(request, "settings_database.html", {
-        "request": request,
-        "db_url": "",  # fetched client-side via API
-        "operations": MigrationService.diff_schema(Base),
-    })
+    return _page(request, "settings_database.html")
 
 @router.get("/settings/config", response_class=HTMLResponse)
 def settings_config_page(request: Request, db: Session = Depends(get_db), user: str = Depends(require_auth)):
@@ -178,6 +174,27 @@ def system_logs_page(request: Request, user: str = Depends(require_auth)):
 @router.get("/hub", response_class=HTMLResponse)
 def hub_page(request: Request, user: str = Depends(require_auth)):
     return _page(request, "hub.html")
+
+@router.get("/images", response_class=HTMLResponse)
+def images_page(request: Request, user: str = Depends(require_auth)):
+    return _page(request, "images.html")
+
+@router.get("/monitor", response_class=HTMLResponse)
+def monitor_page(request: Request, user: str = Depends(require_auth)):
+    return _page(request, "monitor.html")
+
+@router.get("/alerts", response_class=HTMLResponse)
+def alerts_page(request: Request, user: str = Depends(require_auth)):
+    return _page(request, "alerts.html")
+
+@router.get("/files", response_class=HTMLResponse)
+def files_page(request: Request, user: str = Depends(require_auth)):
+    return _page(request, "files.html")
+
+@router.get("/sw.js", include_in_schema=False)
+def service_worker():
+    """From here, not /static: a worker only covers the pages below its own address."""
+    return FileResponse("app/static/sw.js", media_type="text/javascript", headers={"Cache-Control": "no-cache"})
 
 @router.get("/projects/{pid}", response_class=HTMLResponse)
 def project_detail_page(request: Request, pid: int, db: Session = Depends(get_db), user: str = Depends(require_auth)):

@@ -1,69 +1,40 @@
 """What the server and its containers used, over the last month.
 
 A thread measures the server every 5 seconds. The last 10 minutes stay in memory for the live
-view; every minute the average and the peak are written down. Containers are measured every two
-minutes. It has its own small SQLite file, so it never needs a migration of the main database.
+view; every minute the average and the peak are written down. Containers and the busiest processes
+are measured every two minutes, the disks every ten. monitor_store says where the numbers go.
 """
 import json
 import os
 import re
 import shutil
-import sqlite3
 import subprocess
 import threading
 import time
 from collections import deque
-from contextlib import closing
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 import psutil
 
 from app.core.config import settings
+from app.services import monitor_store as store
 
 TICK = 5
 CONTAINER_EVERY = 120
-KEEP_DAYS = 31
 RANGES = {"10m": 600, "1h": 3600, "6h": 21600, "24h": 86400, "7d": 7 * 86400, "30d": 30 * 86400}
 MAX_POINTS = 360
+PROCESS_EVERY = 120
+DISK_EVERY = 600
+TOP = 12  # processes written down each time, by processor and again by memory
 
-HOST = ("cpu", "cpu_max", "ram", "ram_max", "disk", "net_in", "net_out", "disk_read", "disk_write", "swap", "load")
-CONTAINER = ("cpu", "cpu_max", "ram", "ram_max", "net_in", "net_out", "disk_read", "disk_write")
+HOST, CONTAINER = store.HOST, store.CONTAINER
+KEEP_DAYS = store.KEEP_DAYS
 _PEAKS = {"cpu_max", "ram_max"}
 
 _live: deque = deque(maxlen=600 // TICK)
 _started = threading.Lock()
 _wake = threading.Event()
-
-
-def _file() -> Path:
-    return Path(settings.LOGS_DIR) / "metrics.db"
-
-
-def _db() -> sqlite3.Connection:
-    con = sqlite3.connect(str(_file()), timeout=10)
-    con.execute("PRAGMA synchronous=NORMAL")
-    return con
-
-
-def _create() -> None:
-    _file().parent.mkdir(parents=True, exist_ok=True)
-    with closing(_db()) as con, con:
-        con.execute("PRAGMA journal_mode=WAL")
-        con.execute(f"CREATE TABLE IF NOT EXISTS host (ts INTEGER PRIMARY KEY, {' REAL, '.join(HOST)} REAL)")
-        con.execute(f"CREATE TABLE IF NOT EXISTS container (name TEXT, ts INTEGER, {' REAL, '.join(CONTAINER)} REAL, PRIMARY KEY (name, ts)) WITHOUT ROWID")
-        con.execute("CREATE INDEX IF NOT EXISTS container_ts ON container (ts)")
-
-
-def _save(table: str, columns: tuple, rows: List[tuple]) -> None:
-    with closing(_db()) as con, con:
-        con.executemany(f"INSERT OR REPLACE INTO {table} VALUES ({','.join('?' * len(columns))})", rows)
-
-
-def _prune() -> None:
-    with closing(_db()) as con, con:
-        for table in ("host", "container"):
-            con.execute(f"DELETE FROM {table} WHERE ts < ?", (int(time.time()) - KEEP_DAYS * 86400,))
 
 
 # ---------- measuring ----------
@@ -126,13 +97,13 @@ def _watch_host() -> None:
                     get = lambda k: [x[k] for x in seen]
                     row = {k: _mean(get(k)) for k in HOST if k not in _PEAKS}
                     row.update(cpu_max=_peak(get("cpu")), ram_max=_peak(get("ram")))
-                    _save("host", ("ts", *HOST), [(minute * 60, *(row[k] for k in HOST))])
+                    store.save("host", [{"ts": minute * 60, **row}])
                 minute, seen = now // 60, []
             seen.append(m)
             _live.append((now, m))
             if time.monotonic() - pruned > 3600 or not pruned:
                 pruned = time.monotonic()
-                _prune()
+                store.prune()
         except Exception:
             pass  # a full disk or a locked file: try again at the next minute
 
@@ -152,7 +123,7 @@ def _percent(text: str) -> Optional[float]:
         return None
 
 
-def _container_rows(out: str, rate: _Rates, ts: int) -> List[tuple]:
+def _container_rows(out: str, rate: _Rates, ts: int) -> List[Dict[str, Any]]:
     rows, cores = [], psutil.cpu_count() or 1
     for line in out.splitlines():
         try:
@@ -167,8 +138,9 @@ def _container_rows(out: str, rate: _Rates, ts: int) -> List[tuple]:
         cpu = round(cpu / cores, 2) if cpu is not None else None  # Docker counts 100% per core; the server view counts all cores as 100%
         ram = pair("MemUsage")[0]
         net, disk = pair("NetIO"), pair("BlockIO")
-        rows.append((name, ts, cpu, cpu, ram, ram, rate(name + ":in", net[0]), rate(name + ":out", net[1]),
-                     rate(name + ":read", disk[0]), rate(name + ":write", disk[1])))
+        rows.append({"name": name, "ts": ts, "cpu": cpu, "cpu_max": cpu, "ram": ram, "ram_max": ram,
+                     "net_in": rate(name + ":in", net[0]), "net_out": rate(name + ":out", net[1]),
+                     "disk_read": rate(name + ":read", disk[0]), "disk_write": rate(name + ":write", disk[1])})
     return rows
 
 
@@ -184,9 +156,83 @@ def _watch_containers() -> None:
             r = subprocess.run([docker, "stats", "--no-stream", "--format", "{{json .}}"], capture_output=True, text=True,
                                encoding="utf-8", errors="replace", timeout=60)
             if r.returncode == 0:
-                rows = _container_rows(r.stdout, rate, int(time.time()) // CONTAINER_EVERY * CONTAINER_EVERY)
-                if rows:
-                    _save("container", ("name", "ts", *CONTAINER), rows)
+                store.save("container", _container_rows(r.stdout, rate, int(time.time()) // CONTAINER_EVERY * CONTAINER_EVERY))
+        except Exception:
+            pass
+
+
+# ---------- processes and disks ----------
+
+_FIELDS = ["pid", "name", "username", "cmdline", "memory_info", "create_time"]
+
+
+def processes(rate: Optional[_Rates] = None) -> List[Dict[str, Any]]:
+    """Every process. The processor share is since the last look, so the first one says 0."""
+    cores, out = psutil.cpu_count() or 1, []
+    for p in psutil.process_iter(_FIELDS):
+        i = p.info
+        if not i["pid"] or not i["name"] or i["name"] == "System Idle Process":
+            continue
+        try:
+            cpu = p.cpu_percent(None) / cores
+        except psutil.Error:
+            continue
+        read = wrote = None
+        if rate:
+            try:
+                io = p.io_counters()
+                read, wrote = rate(f"{i['pid']}:r", io.read_bytes), rate(f"{i['pid']}:w", io.write_bytes)
+            except (psutil.Error, OSError, AttributeError):
+                pass
+        out.append({"pid": i["pid"], "name": i["name"], "user": i["username"] or "", "command": " ".join(i["cmdline"] or [])[:300],
+                    "cpu": round(cpu, 2), "ram": i["memory_info"].rss if i["memory_info"] else 0, "since": int(i["create_time"] or 0),
+                    "disk_read": read, "disk_write": wrote})
+    return out
+
+
+def grouped(found: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """One line for each program, whatever the number of its processes."""
+    by: Dict[str, Dict[str, Any]] = {}
+    for p in found:
+        g = by.setdefault(p["name"], {"name": p["name"], "cpu": 0.0, "ram": 0, "disk_read": 0, "disk_write": 0, "count": 0})
+        g["count"] += 1
+        for k in ("cpu", "ram", "disk_read", "disk_write"):
+            g[k] += p[k] or 0
+    return list(by.values())
+
+
+def disks() -> List[Dict[str, Any]]:
+    out, seen = [], set()
+    for part in psutil.disk_partitions(all=False):
+        if part.device in seen or "loop" in part.device or part.fstype in ("squashfs", "overlay", ""):
+            continue
+        try:
+            u = psutil.disk_usage(part.mountpoint)
+        except OSError:
+            continue
+        seen.add(part.device)
+        out.append({"name": part.mountpoint, "device": part.device, "type": part.fstype, "used": u.used, "total": u.total, "percent": u.percent})
+    if os.name != "nt" and not any(d["name"] == "/" for d in out):  # DockLiner in a container, or a root disk psutil does not name
+        u = psutil.disk_usage("/")
+        out = [{"name": "/", "device": "", "type": "", "used": u.used, "total": u.total, "percent": u.percent}] + [d for d in out if os.path.isdir(d["name"])]
+    return out
+
+
+def _watch_processes() -> None:
+    rate, disk_at = _Rates(), 0.0
+    processes(rate)
+    while not _wake.wait(PROCESS_EVERY):
+        try:
+            ts = int(time.time()) // PROCESS_EVERY * PROCESS_EVERY
+            found = grouped(processes(rate))
+            top = {id(p): p for k in ("cpu", "ram") for p in sorted(found, key=lambda x: -x[k])[:TOP]}
+            store.save("process", [{**p, "ts": ts} for p in top.values()])
+            if time.monotonic() - disk_at > DISK_EVERY or not disk_at:
+                disk_at = time.monotonic()
+                store.save("disk", [{**d, "ts": ts} for d in disks()])
+                alive = {p.pid for p in psutil.process_iter()}
+                for k in [k for k in rate.last if int(k.split(":")[0]) not in alive]:
+                    del rate.last[k]
         except Exception:
             pass
 
@@ -270,20 +316,13 @@ def containers_now() -> Dict[str, Any]:
 def start() -> None:
     if not _started.acquire(blocking=False):
         return
-    _create()
-    for fn in (_watch_host, _watch_containers):
+    store.engine()
+    threading.Thread(target=store.adopt_old_file, name="adopt_history", daemon=True).start()
+    for fn in (_watch_host, _watch_containers, _watch_processes):
         threading.Thread(target=fn, name=fn.__name__.strip("_"), daemon=True).start()
 
 
 # ---------- reading ----------
-
-def _select(columns: tuple) -> str:
-    return ", ".join(f"{'MAX' if c in _PEAKS else 'AVG'}({c})" for c in columns)
-
-
-def _round(row: tuple) -> list:
-    return [round(v, 2) if isinstance(v, float) else v for v in row]
-
 
 def server() -> Dict[str, Any]:
     disk = psutil.disk_usage(_disk())
@@ -305,22 +344,32 @@ def history(name: str, container: str = "") -> Dict[str, Any]:
     columns = CONTAINER if container else HOST
     if name == "10m" and not container:
         step = TICK
-        points = [[ts, m["cpu"], m["cpu"], m["ram"], m["ram"], *(m[k] for k in HOST[4:])] for ts, m in list(_live)]
-        points = [_round(p) for p in points]
+        points = [store.plain((ts, m["cpu"], m["cpu"], m["ram"], m["ram"], *(m[k] for k in HOST[4:]))) for ts, m in list(_live)]
     else:
         step = max(CONTAINER_EVERY if container else 60, span // MAX_POINTS)
-        where, args = ("name = ? AND ts >= ?", (container, since)) if container else ("ts >= ?", (since,))
-        with closing(_db()) as con:
-            points = [_round(r) for r in con.execute(
-                f"SELECT ts / {step} * {step} AS t, {_select(columns)} FROM {'container' if container else 'host'} WHERE {where} GROUP BY t ORDER BY t", args)]
-    with closing(_db()) as con:
-        first = con.execute("SELECT MIN(ts) FROM host").fetchone()[0]
+        points = store.series("container" if container else "host", container, since, step)
+    first = store.rows("SELECT MIN(ts) FROM mon_host")[0][0]
     return {"range": name, "from": since, "to": now, "step": step, "recorded_since": first,
             "columns": ["ts", *columns], "points": points, "keep_days": KEEP_DAYS}
 
 
+def _since(name: str, every: int) -> int:
+    return int(time.time()) - max(RANGES[name], every * 3)
+
+
 def containers(name: str) -> List[Dict[str, Any]]:
-    since = int(time.time()) - max(RANGES[name], CONTAINER_EVERY * 3)
-    with closing(_db()) as con:
-        rows = con.execute(f"SELECT name, MAX(ts), {_select(CONTAINER)} FROM container WHERE ts >= ? GROUP BY name ORDER BY AVG(ram) DESC", (since,)).fetchall()
-    return [dict(zip(("name", "last_seen", *CONTAINER), _round(r))) for r in rows]
+    return store.summary("container", _since(name, CONTAINER_EVERY), "AVG(s.ram)")
+
+
+def top_processes(name: str, by: str = "cpu") -> List[Dict[str, Any]]:
+    """What used the server most in a period. A program counts as 0 when it was not among the busiest,
+    so one short burst does not come before something that is always busy."""
+    since = _since(name, PROCESS_EVERY)
+    looks = store.rows("SELECT COUNT(DISTINCT ts) FROM mon_process WHERE ts >= :since", since=since)[0][0] or 1
+    column = by if by in ("cpu", "ram", "disk_read", "disk_write") else "cpu"
+    found = store.rows(f"SELECT n.name, SUM(s.cpu) / 100.0, MAX(s.cpu) / 100.0, SUM(s.ram), MAX(s.ram), SUM(s.disk_read), SUM(s.disk_write), "
+                       f"MAX(s.count), MAX(s.ts) FROM mon_process s JOIN mon_name n ON n.id = s.name_id WHERE s.ts >= :since "
+                       f"GROUP BY n.id, n.name ORDER BY SUM(s.{column}) DESC LIMIT 25", since=since)
+    share = lambda v: round(float(v or 0) / looks, 2)
+    return [{"name": r[0], "cpu": share(r[1]), "cpu_max": float(r[2] or 0), "ram": share(r[3]), "ram_max": int(r[4] or 0),
+             "disk_read": share(r[5]), "disk_write": share(r[6]), "count": r[7], "last_seen": r[8]} for r in found]

@@ -309,7 +309,8 @@ DB_FILE=""
 case "$DB_URL" in
   sqlite:///*) DB_FILE="${DB_URL#sqlite:///}" ;;
   "") DB_FILE="$(env_get DOCKLINER_SQLITE_DB_PATH)"; [ -n "$DB_FILE" ] || DB_FILE="./dockliner.db" ;;
-  *) warn "Database is ${DB_URL%%:*}; back it up with your database tools if you want a copy." ;;
+  *) if "$PY" -m app.cli backup-db "$BACKUP/dockliner.db" >/dev/null 2>&1; then ok "Database saved as a file (${DB_URL%%:*})"
+     else warn "Database is ${DB_URL%%:*} and could not be copied; back it up with your database tools."; fi ;;
 esac
 sqlite_copy() {  # sqlite's online backup API gives a consistent copy while DockLiner is running
   "$PY" -c 'import sqlite3,sys; s=sqlite3.connect(sys.argv[1]); d=sqlite3.connect(sys.argv[2]); s.backup(d); d.close(); s.close()' "$1" "$2"

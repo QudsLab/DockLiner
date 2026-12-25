@@ -1,7 +1,7 @@
 import datetime
-from sqlalchemy import Column, Integer, String, DateTime, Text, JSON, ForeignKey, Boolean, Enum
+from sqlalchemy import BigInteger, Column, Integer, DateTime, Text, JSON, ForeignKey, Boolean, Enum
 import enum
-from app.core.db import Base
+from app.core.db import Base, String
 
 class DeployMethod(str, enum.Enum):
     compose = "compose"
@@ -18,7 +18,7 @@ class Project(Base):
     status = Column(String, default="idle")
     last_deployed = Column(DateTime, nullable=True)
     deployed_hash = Column(String, nullable=True)
-    deployed_size = Column(Integer, nullable=True)
+    deployed_size = Column(BigInteger, nullable=True)
     env_vars = Column(JSON, default=dict)
     env_content = Column(Text, default="")
     example_env_content = Column(Text, default="")
@@ -169,8 +169,8 @@ class Download(Base):
     status = Column(String, default="pending")  # pending/downloading/done/error
     download_path = Column(String, nullable=True)
     extracted_path = Column(String, nullable=True)
-    size_bytes = Column(Integer, default=0)
-    total_bytes = Column(Integer, nullable=True)
+    size_bytes = Column(BigInteger, default=0)
+    total_bytes = Column(BigInteger, nullable=True)
     md5_hash = Column(String, nullable=True)
     sha256_hash = Column(String, nullable=True)
     error_message = Column(Text, default="")

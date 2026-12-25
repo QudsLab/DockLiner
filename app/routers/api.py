@@ -8,7 +8,7 @@ from fastapi.responses import RedirectResponse, StreamingResponse
 from sqlalchemy.orm import Session
 from sqlalchemy import func
 from pathlib import Path
-import io, zipfile, json, os, urllib.request, urllib.error, subprocess, time, sys
+import io, tempfile, zipfile, json, os, urllib.request, urllib.error, subprocess, time, sys
 from app.core.db import get_db, SessionLocal
 from app.core.config import settings, log_login_attempt, log_login_success, log_login_failure
 from app.core.auth import verify, login_user, logout_user, get_session_user, require_auth, set_password, _secret
@@ -1891,9 +1891,11 @@ def docker_stats(user: str = Depends(require_auth)):
 def backup(db: Session = Depends(get_db), user: str = Depends(require_auth)):
     buf = io.BytesIO()
     zf = zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED)
-    db_path = settings.DB_PATH
-    if os.path.exists(db_path):
-        zf.write(db_path, os.path.basename(db_path))
+    from app.services import db_move
+    with tempfile.TemporaryDirectory() as tmp:
+        copy = Path(tmp) / "dockliner.db"
+        db_move.to_file(copy)
+        zf.write(copy, copy.name)
     for root, dirs, files in os.walk(settings.PROJECTS_DIR):
         for f in files:
             if f == ".env":
@@ -2033,47 +2035,6 @@ DOCKLINER_DB_PATH=./dockliner.db
 """
 
 # ---------- Database / migrations ----------
-
-@router.get("/system/db-info")
-def db_info(user: str = Depends(require_auth)):
-    from app.core.db import engine, DATABASE_URL, Base
-    from app.services.migration_service import MigrationService
-    from sqlalchemy import inspect, text
-    inspector = inspect(engine)
-    existing = set(inspector.get_table_names())
-    model_tables = set(Base.metadata.tables.keys())
-    url = DATABASE_URL
-    if url.startswith("mysql://") or url.startswith("mysql+") or url.startswith("postgresql://") or url.startswith("postgresql+"):
-        try:
-            from urllib.parse import urlparse, urlunparse
-            u = urlparse(url)
-            if u.password:
-                url = urlunparse(u._replace(netloc=u.netloc.replace(u.password, "***")))
-        except Exception:
-            pass
-    info = {
-        "url": url,
-        "dialect": engine.dialect.name,
-        "existing_tables": sorted(existing),
-        "model_tables": sorted(model_tables),
-        "missing_tables": sorted(model_tables - existing),
-        "orphan_tables": sorted(existing - model_tables),
-    }
-    try:
-        info["diff"] = MigrationService.diff_schema(Base)
-    except Exception as e:
-        info["diff_error"] = str(e)
-    counts = {}
-    from sqlalchemy.orm import Session as _Session
-    with _Session(bind=engine) as session:
-        for t in sorted(existing):
-            try:
-                counts[t] = session.execute(text(f"SELECT COUNT(*) FROM {t}")).scalar()
-            except Exception as e:
-                counts[t] = None
-                print(f"[db-info] count failed for {t}: {e}")
-    info["row_counts"] = counts
-    return info
 
 @router.get("/system/migrations")
 def migrations_list(user: str = Depends(require_auth)):

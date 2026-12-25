@@ -241,7 +241,11 @@ $DbUrl = (& $Py -c "from app.core.db import DATABASE_URL; print(DATABASE_URL)" 2
 $DbFile = ""
 if ($DbUrl -and $DbUrl.StartsWith("sqlite:///")) { $DbFile = $DbUrl.Substring(10) }
 elseif (-not $DbUrl) { $DbFile = Get-EnvValue "DOCKLINER_SQLITE_DB_PATH"; if (-not $DbFile) { $DbFile = ".\dockliner.db" } }
-else { Write-Warn2 "Database is $($DbUrl.Split(':')[0]); back it up with your database tools if you want a copy." }
+else {
+    & $Py -m app.cli backup-db "$Backup\dockliner.db" 2>$null | Out-Null
+    if ($LASTEXITCODE -eq 0) { Write-Ok "Database saved as a file ($($DbUrl.Split(':')[0]))" }
+    else { Write-Warn2 "Database is $($DbUrl.Split(':')[0]) and could not be copied; back it up with your database tools." }
+}
 $SqliteCopy = "import sqlite3,sys; s=sqlite3.connect(sys.argv[1]); d=sqlite3.connect(sys.argv[2]); s.backup(d); d.close(); s.close()"
 if ($DbFile -and (Test-Path $DbFile)) {
     # sqlite's online backup API gives a consistent copy while DockLiner is running.

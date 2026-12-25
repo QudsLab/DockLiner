@@ -5,6 +5,7 @@
 .config-page{max-width:100%;margin:0 auto;padding:16px 50px 12px;height:100vh;display:flex;flex-direction:column;box-sizing:border-box;overflow:hidden}
 
 /* Override base .layout on the settings config page: remove max-width and padding so the config page fills the viewport */
+.config-page{overflow-wrap:anywhere}
 .layout:has(> .config-page){max-width:none;padding:0}
 @media (max-width:768px){.layout:has(> .config-page){padding:0}}
 
@@ -72,7 +73,7 @@
 /* Mobile: use available viewport between fixed top/bottom navs */
 @media (max-width:768px){
   .layout:has(> .config-page){padding:0}
-  .config-page{padding:8px 12px 12px;height:calc(100vh - 52px - 64px - env(safe-area-inset-top) - env(safe-area-inset-bottom));overflow:hidden}
+  .config-page{padding:8px 12px 12px;height:calc(100dvh - 52px - 61px - env(safe-area-inset-top) - env(safe-area-inset-bottom));overflow:hidden}
   .config-card{padding:10px;border-radius:0;border-left:none;border-right:none;border-bottom:none}
   .config-path{margin-bottom:6px}
   .editor-wrap{border-radius:6px}

@@ -1,0 +1,31 @@
+{% extends "base.html" %}
+{% block title %}Files — DockLiner{% endblock %}
+{% block content %}
+<h1 class="sr-only">Files of the server</h1>
+<style>
+.crumbs{display:flex;align-items:center;flex-wrap:wrap;gap:1px;flex:1;min-width:0;padding:4px 6px;border:1px solid var(--hairline);border-radius:var(--radius-md);background:var(--surface-card);font-family:var(--font-mono);font-size:13px;min-height:38px}
+.crumbs button{border:0;background:none;color:var(--ink);font:inherit;padding:4px 6px;border-radius:4px;overflow-wrap:anywhere;text-align:left} .crumbs button:hover{background:var(--surface-soft);color:var(--primary)} .crumbs form{flex:1;display:flex} .crumbs input{flex:1;min-width:0;border:0;padding:4px 6px;background:none;font:inherit}
+.places button{border:1px solid var(--hairline);border-radius:999px;background:none;color:var(--body);font:inherit;font-size:12.5px;padding:5px 12px} .places button:hover{border-color:var(--primary);color:var(--ink)}
+.files{border:1px solid var(--hairline);border-radius:var(--radius-lg);background:var(--surface-card);overflow:hidden} .files.drop{outline:2px dashed var(--primary);outline-offset:-6px}
+.file{display:grid;grid-template-columns:24px minmax(0,1fr) 90px 130px 60px 150px 40px;gap:12px;align-items:center;padding:0 8px 0 14px;min-height:42px;border-bottom:1px solid var(--hairline);font-size:13px} .file:last-child{border:0}
+.file:hover{background:var(--surface-soft)} .file.head{color:var(--muted);font-size:12px;min-height:34px} .file.head:hover{background:none}
+.file > .name{border:0;background:none;color:var(--ink);font:inherit;text-align:left;padding:10px 0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap} .file > .name:hover{color:var(--primary)}
+.file .dim{white-space:nowrap;overflow:hidden;text-overflow:ellipsis} .file > .material-symbols-outlined{color:var(--muted);font-size:20px} .file.dir > .material-symbols-outlined{color:var(--primary)} .file .num{text-align:right}
+.menu{position:fixed;z-index:88;min-width:200px;padding:6px;background:var(--surface-card);border:1px solid var(--hairline);border-radius:var(--radius-lg);box-shadow:0 12px 34px rgba(0,0,0,.4)}
+.menu button{display:flex;align-items:center;gap:10px;width:100%;padding:9px 12px;border:0;border-radius:var(--radius-sm);background:none;color:var(--ink);font:inherit;font-size:13px;text-align:left} .menu button:hover,.menu button:focus-visible{background:var(--surface-soft);outline:none} .menu button.bad{color:var(--error)} .menu .material-symbols-outlined{font-size:19px}
+.edit{display:block;width:100%;height:min(62dvh,720px);resize:none;font-family:var(--font-mono);font-size:13px;line-height:1.55;tab-size:4;white-space:pre;overflow:auto;background:var(--canvas)}
+@media(max-width:900px){.file{grid-template-columns:24px minmax(0,1fr) 70px 40px;min-height:50px}.file .wide{display:none}}
+</style>
+<div class="bar" style="flex-wrap:nowrap;margin-bottom:8px"><button type="button" class="icon-btn" id="up" title="Up one folder" aria-label="Up one folder"><span class="material-symbols-outlined">arrow_upward</span></button><div class="crumbs" id="crumbs"></div></div>
+<div class="bar places" id="places"></div>
+<div class="bar">
+  <input class="input grow" id="find" type="search" placeholder="Find in this folder" aria-label="Find in this folder">
+  <button type="button" class="btn btn-secondary btn-sm" id="newFile">New file</button><button type="button" class="btn btn-secondary btn-sm" id="newFolder">New folder</button>
+  <button type="button" class="btn btn-primary btn-sm" id="uploadBtn">Upload</button><button type="button" class="btn btn-secondary btn-sm" id="trashBtn">Trash</button>
+  <input type="file" id="upload" multiple hidden>
+</div>
+<div class="files" id="list"></div>
+<p class="hint" id="foot" style="margin-top:10px"></p>
+<script src="{{ static_url('js/server.js') }}"></script>
+<script src="{{ static_url('js/files.js') }}"></script>
+{% endblock %}

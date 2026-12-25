@@ -26,73 +26,8 @@ class MigrationService:
 
     @classmethod
     def diff_schema(cls, base) -> List[Dict[str, Any]]:
-        """Return a list of operations required to bring existing DB up to model state.
-        Each op: {type, table, column, sql, risk, message}
-        """
-        inspector = inspect(engine)
-        ops: List[Dict[str, Any]] = []
-        existing_tables = inspector.get_table_names()
-        model_tables = {t: base.metadata.tables[t] for t in base.metadata.tables.keys()}
-
-        # New tables
-        for name, table in model_tables.items():
-            if name not in existing_tables:
-                create_sql = str(CreateTable(table).compile(engine)).strip()
-                ops.append({
-                    "type": "create_table",
-                    "table": name,
-                    "column": None,
-                    "sql": create_sql + ";",
-                    "risk": "low",
-                    "message": f"Create new table `{name}`. No data loss."
-                })
-
-        # Missing columns / type changes in existing tables
-        for name, table in model_tables.items():
-            if name not in existing_tables:
-                continue
-            existing_cols = {c['name']: c for c in inspector.get_columns(name)}
-            for col in table.columns:
-                if col.name not in existing_cols:
-                    col_sql = str(CreateColumn(col).compile(engine)).strip()
-                    ops.append({
-                        "type": "add_column",
-                        "table": name,
-                        "column": col.name,
-                        "sql": f"ALTER TABLE {name} ADD COLUMN {col_sql};",
-                        "risk": "low",
-                        "message": f"Add column `{col.name}` to `{name}`. Existing rows get NULL/default."
-                    })
-
-        # Columns present in DB but missing in model -> potential data loss
-        for name in existing_tables:
-            if name not in model_tables:
-                continue
-            model_cols = {c.name for c in model_tables[name].columns}
-            for col in inspector.get_columns(name):
-                if col['name'] not in model_cols:
-                    ops.append({
-                        "type": "drop_column",
-                        "table": name,
-                        "column": col['name'],
-                        "sql": f"ALTER TABLE {name} DROP COLUMN {col['name']};",
-                        "risk": "high",
-                        "message": f"Drop column `{col['name']}` from `{name}`. DATA LOSS: all values in this column will be removed."
-                    })
-
-        # Tables present in DB but missing in model -> potential full table loss
-        for name in existing_tables:
-            if name not in model_tables:
-                ops.append({
-                    "type": "drop_table",
-                    "table": name,
-                    "column": None,
-                    "sql": f"DROP TABLE {name};",
-                    "risk": "high",
-                    "message": f"Drop table `{name}`. DATA LOSS: entire table and all its rows will be removed."
-                })
-
-        return ops
+        """The operations that bring the current database up to the models: {type, table, column, sql, risk, message}"""
+        return cls.diff_schema_on(base, engine)
 
     @classmethod
     def run_ops(cls, ops: List[Dict[str, Any]]) -> Dict[str, Any]:
@@ -160,17 +95,8 @@ class MigrationService:
                         "message": f"Drop column `{col['name']}` from `{name}`. DATA LOSS: all values in this column will be removed."
                     })
 
-        for name in existing_tables:
-            if name not in model_tables:
-                ops.append({
-                    "type": "drop_table",
-                    "table": name,
-                    "column": None,
-                    "sql": f"DROP TABLE {name};",
-                    "risk": "high",
-                    "message": f"Drop table `{name}`. DATA LOSS: entire table and all its rows will be removed."
-                })
-
+        # Tables this version doesn't know are left alone: they can belong to the resource monitor or to
+        # another app in the same database.
         return ops
 
 

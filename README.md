@@ -79,7 +79,7 @@ A lightweight, self-hosted deployment manager for personal Docker-based projects
 ### Migrations
 
 - Blank database: tables are created automatically on startup.
-- Existing database with schema drift: the app detects new tables/columns and missing tables/columns, generates the SQL, and shows the consequences (data loss for drops) in **Settings → Database Migrations**.
+- Existing database with schema drift: the app detects new tables/columns and missing tables/columns, generates the SQL, and shows the consequences (data loss for drops) in **Settings → Database**.
 - The user can run pending migrations from the UI with a confirmation modal. Backing up the DB first is advised.
 
 ## Deployment Flow
@@ -222,7 +222,11 @@ In `.env`: `DOCKLINER_BACKUP_KEEP` (default 1) and `DOCKLINER_BACKUP_DIR` (defau
 
 - **Stop:** everything that runs (build, deploy, backup, restore, restart, download, upgrade) is listed in the corner of every page with a **Stop** button, which asks first. A stopped build leaves the running app alone; a deploy stopped while it replaces the app puts the previous version back. Steps that would damage data when cut short, such as the second half of a restore, finish first.
 - **Logs:** the Logs page has the logs of all builds and deploys, the containers, DockLiner itself, errors, user activity and notifications, with search.
-- **Resource monitor:** the Dashboard shows CPU, memory, disk and network of the server and of each container, live and for up to one month. The history is in `logs/metrics.db` (about 15 MB for a month with six containers).
+- **Resource monitor:** the Dashboard shows CPU, memory, disk and network of the server and of each container, live and for up to one month. **Monitor** adds every core, load, swap, the growth of each disk, processes (live and by period, with a way to end one), whether each app answers, and the open ports. Numbers are kept as small integers in their own `mon_*` tables: in `logs/metrics.db`, or in MySQL once DockLiner uses it.
+- **Alerts:** logs over 1 GB, a full disk or memory, an app that does not answer, a crashed container, many wrong passwords. Limits are set on the Alerts page. A phone or browser gets them as notifications after "Turn on notifications" there (needs HTTPS; on iPhone, add DockLiner to the Home Screen first).
+- **Containers and images:** containers of your projects are shown first; those of other people are under Others. Any image can be downloaded, and its files, settings and layers can be read without starting it.
+- **Files:** the administrator can browse and edit all files of the server in the panel. Deleted files go to a trash. MCP keys have no access to this.
+- **Move to MySQL:** Settings, Database copies everything to a MySQL database and restarts with it. The local file is not changed. To go back: `python3 -m app.cli use-local-db --old`. A copy at any time: `python3 -m app.cli backup-db FILE`.
 
 ## Remote access (MCP)
 

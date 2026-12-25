@@ -244,6 +244,29 @@ def cmd_migrate(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_backup_db(args: argparse.Namespace) -> int:
+    from app.services import db_move
+    db_move.to_file(Path(args.file).resolve())
+    print(f"[cli] Database copied to {args.file}")
+    return 0
+
+
+def cmd_use_local_db(args: argparse.Namespace) -> int:
+    from app.core.db import engine
+    from app.services import db_move
+    if engine.dialect.name == "sqlite":
+        print("[cli] DockLiner uses a local file already.")
+        return 0
+    try:
+        path = db_move.back_to_local(copy=not args.old)
+    except Exception as e:
+        print(f"[cli] The server's data could not be copied: {db_move.explain(e)}\n"
+              "[cli] To go on with the local file as it was before the move: python3 -m app.cli use-local-db --old", file=sys.stderr)
+        return 1
+    print(f"[cli] DockLiner uses {path} after a restart.")
+    return 0
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(prog="dockliner", description="DockLiner management CLI")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -261,6 +284,11 @@ def main(argv=None) -> int:
     p_migrate = sub.add_parser("migrate", help="Run pending migrations on current database")
     p_migrate.add_argument("--dry-run", action="store_true", help="Show pending operations without applying")
 
+    p_backup = sub.add_parser("backup-db", help="Copy the current database, whatever it runs on, to an SQLite file")
+    p_backup.add_argument("file")
+    p_local = sub.add_parser("use-local-db", help="Leave the database server: copy its data to the local file and use that")
+    p_local.add_argument("--old", action="store_true", help="Don't copy; use the local file as it is (when the server is gone)")
+
     args = parser.parse_args(argv)
 
     handlers = {
@@ -268,6 +296,8 @@ def main(argv=None) -> int:
         "delete-local-db": cmd_delete_local_db,
         "switch-db": cmd_switch_db,
         "migrate": cmd_migrate,
+        "backup-db": cmd_backup_db,
+        "use-local-db": cmd_use_local_db,
     }
     return handlers[args.command](args)
 

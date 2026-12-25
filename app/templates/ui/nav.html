@@ -1,0 +1,47 @@
+{% macro icon(name) %}<span class="material-symbols-outlined" aria-hidden="true">{{ name }}</span>{% endmacro %}
+{% macro badges(l) %}{% if l.href == '/alerts' %}<b class="nav-count" data-alert-count hidden></b>{% elif l.href == '/settings' %}<b class="nav-dot" data-update-dot hidden></b>{% endif %}{% endmacro %}
+{% macro brand() %}<a href="/" class="side-brand" aria-label="DockLiner dashboard"><img src="{{ static_url('img/icon.svg') }}" alt="" width="28" height="28"><span>Dock<em>Liner</em></span></a>{% endmacro %}
+
+{% macro navigation(menu) %}
+<aside class="side" aria-label="Main menu">
+  {{ brand() }}
+  <nav class="side-links">
+    {% for g in menu.groups %}
+    <div class="side-cap">{{ g.label }}</div>
+    {% for l in g.links %}<a class="side-link" href="{{ l.href }}" title="{{ l.title }}"{% if l.active %} aria-current="page"{% endif %}>{{ icon(l.icon) }}<span>{{ l.title }}</span>{{ badges(l) }}</a>
+    {% endfor %}{% endfor %}
+  </nav>
+  <div class="side-foot">
+    <button type="button" class="update-chip" id="updateChip" hidden onclick="DLUpdate.open()">{{ icon('system_update_alt') }}<span>Update <span data-count></span></span></button>
+    <button type="button" class="side-link" data-theme-toggle title="Light or dark">{{ icon('contrast') }}<span>Light or dark</span></button>
+    <button type="button" class="side-link" data-logout title="Log out">{{ icon('logout') }}<span>Log out</span></button>
+  </div>
+</aside>
+
+<header class="topbar">
+  {{ brand() }}
+  <div class="top-actions">
+    <button type="button" class="update-chip" id="updateChipMobile" hidden onclick="DLUpdate.open()" aria-label="DockLiner update available">{{ icon('system_update_alt') }}Update</button>
+    <a href="/alerts" class="top-icon" aria-label="Alerts">{{ icon('notifications') }}<b class="nav-count" data-alert-count hidden></b></a>
+  </div>
+</header>
+
+<div class="nb-scrim" id="nbScrim" hidden></div>
+<div class="nb-pop" id="nbPop" role="dialog" aria-label="Menu" hidden>
+  {% for g in menu.groups %}
+  <div class="nb-sec{% if g.id == menu.current.id %} open{% endif %}">
+    <button type="button" class="nb-row{% if g.current %} cur{% endif %}" aria-expanded="{{ 'true' if g.id == menu.current.id else 'false' }}" aria-controls="nb-{{ g.id }}"><span class="nb-ic">{{ icon(g.icon) }}</span><b>{{ g.label }}</b><span class="material-symbols-outlined nb-chev" aria-hidden="true">expand_more</span></button>
+    <div class="nb-sub" id="nb-{{ g.id }}"><div>{% for l in g.links %}<a class="nb-tile" href="{{ l.href }}"{% if l.active %} aria-current="page"{% endif %}>{{ icon(l.icon) }}<span>{{ l.title }}</span>{{ badges(l) }}</a>{% endfor %}</div></div>
+  </div>
+  {% endfor %}
+  <div class="nb-foot">
+    <button type="button" class="btn btn-secondary" data-theme-toggle>{{ icon('contrast') }}Light or dark</button>
+    <button type="button" class="btn btn-secondary" data-logout>{{ icon('logout') }}Log out</button>
+  </div>
+</div>
+<nav class="nbar" aria-label="Pages of {{ menu.current.label }}">
+  {% for l in menu.current.links[:4] %}<a class="nb-it" href="{{ l.href }}"{% if l.active %} aria-current="page"{% endif %}>{{ icon(l.icon) }}<span>{{ l.title }}</span>{{ badges(l) }}</a>
+  {% endfor %}
+  <button type="button" class="nb-it" id="nbMenu" aria-expanded="false" aria-controls="nbPop">{{ icon('apps') }}<span>Menu</span></button>
+</nav>
+{% endmacro %}

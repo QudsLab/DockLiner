@@ -1,14 +1,145 @@
 {% extends "base.html" %}
 {% block title %}Settings — DockLiner{% endblock %}
 {% block content %}
-<!-- Desktop: all sections visible. Mobile: home view visible, sheet opens from bottom nav. -->
 <style>
 @media (min-width:1300px){  /* cards flow into two columns, so none leaves a hole beside it */
   .layout{column-count:2;column-gap:24px}
   .settings-view{break-inside:avoid;margin:0 0 24px !important}
+  #appearance{column-span:all}
 }
 </style>
 <h1 class="sr-only">Settings</h1>
+
+<!-- Access Tokens -->
+<div class="settings-view" data-view="tokens" id="tokens">
+  <div class="card" id="tokensCard" data-live>
+    <h2 class="section-title">Access Tokens</h2>
+    <form id="tokenForm" action="/api/tokens/web" method="POST" style="margin-top:12px;">
+      <div class="form-row">
+        <div class="form-col"><label>Name</label><input class="input" id="tokenName" name="name" required placeholder="github-pat-1" value="{{ request.query_params.get('name','') }}"></div>
+        <div class="form-col"><label>Token</label><input class="input" id="tokenValue" name="token" required type="password" placeholder="ghp_..."></div>
+        <div class="form-col" style="align-self:end;"><button type="submit" class="btn btn-primary has-icon" id="tokenAddBtn"><svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg> Add Token</button></div>
+      </div>
+    </form>
+    <div id="tokenAddStatus" style="margin-top:8px;font-size:13px;">
+      {% if request.query_params.get('token_ok') %}<span style="color:var(--success)">Token saved. Click <strong>Test</strong> next to it to verify.</span>
+      {% elif request.query_params.get('token_error') %}<span style="color:var(--error)">Failed to save token: {{ request.query_params.get('token_error') }}</span>
+      {% endif %}
+    </div>
+    <noscript><p style="color:var(--error);font-size:13px;">JavaScript is required to add tokens securely.</p></noscript>
+    {% if tokens %}
+    <table class="table" style="margin-top:16px;">
+      <thead><tr><th>Name</th><th>Provider</th><th>Created</th><th>Status</th><th>Actions</th></tr></thead>
+      <tbody>
+      {% for t in tokens %}
+        <tr data-token-id="{{ t.id }}"><td>{{ t.name }}</td><td>GitHub</td><td>{{ t.created_at.strftime('%Y-%m-%d %H:%M') }}</td><td class="token-status">—</td><td><button type="button" class="btn btn-secondary btn-sm" onclick="testToken({{ t.id }},this)">Test</button> <button type="button" class="btn btn-danger btn-sm" onclick="if(typeof confirmDeleteToken==='function'){confirmDeleteToken({{ t.id }})}else{showConfirmModal('Delete token?', 'This token will be removed permanently.', 'Delete', 'btn-danger', ()=>{ fetch('/api/tokens/{{ t.id }}',{method:'DELETE'}).then(()=>softRefresh()); });}">Delete</button></td></tr>
+      {% endfor %}
+      </tbody>
+    </table>
+    {% else %}<p style="color:var(--muted);margin-top:12px;">No tokens yet.</p>{% endif %}
+  </div>
+</div>
+
+<!-- Password -->
+<div class="settings-view" data-view="password" id="password">
+  <div class="card">
+    <h2 class="section-title">Password</h2>
+    <p id="pwDefault" style="display:none;color:var(--error);font-size:13px;">The default password is public. Change it now.</p>
+    <form id="pwForm" style="margin-top:12px;" onsubmit="changePassword(event)">
+      <input type="text" name="username" autocomplete="username" hidden>
+      <div class="form-row">
+        <div class="form-col"><label for="pwCurrent">Current password</label><input class="input" id="pwCurrent" type="password" autocomplete="current-password" required></div>
+        <div class="form-col"><label for="pwNew">New password (12+ characters)</label><input class="input" id="pwNew" type="password" autocomplete="new-password" minlength="12" required></div>
+        <div class="form-col" style="align-self:end;"><button class="btn btn-primary" id="pwBtn">Change password</button></div>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- Remote access (MCP) -->
+<div class="settings-view" data-view="mcp" id="mcp">
+  <div class="card" id="mcpCard" style="display:none;">
+    <h2 class="section-title">Remote access (MCP)</h2>
+    <p class="sys-note">Lets an AI client such as Claude Code manage this server over HTTPS. Endpoint: <code id="mcpUrl"></code>. It is off until a key exists. Create a key to get the command that connects Claude Code.</p>
+    <p id="mcpHttp" style="display:none;color:var(--warning);font-size:13px;">This page is not on HTTPS. The endpoint refuses remote connections until DockLiner is behind an HTTPS proxy.</p>
+    <form id="mcpForm" style="margin-top:12px;" onsubmit="createMcpKey(event)">
+      <div class="form-row">
+        <div class="form-col"><label for="mcpName">Name</label><input class="input" id="mcpName" required maxlength="60" placeholder="my-laptop"></div>
+        <div class="form-col"><label for="mcpDays">Expires after</label><select class="input" id="mcpDays"><option value="7">7 days</option><option value="30">30 days</option><option value="90" selected>90 days</option><option value="365">1 year</option></select></div>
+      </div>
+      <div style="display:grid;gap:8px;margin:12px 0;font-size:13px;color:var(--ink);">
+        <label><input type="checkbox" name="mcpScope" value="read" checked> <strong>Read</strong>: status, logs, versions</label>
+        <label><input type="checkbox" name="mcpScope" value="files"> <strong>Files</strong>: read and change project files, including their .env</label>
+        <label><input type="checkbox" name="mcpScope" value="deploy"> <strong>Deploy</strong>: add projects, deploy any version, start and stop</label>
+        <label><input type="checkbox" name="mcpScope" value="docker"> <strong>Docker</strong>: start, stop, remove and run commands in any container</label>
+        <label><input type="checkbox" name="mcpScope" value="system"> <strong>System</strong>: upgrade DockLiner</label>
+      </div>
+      <p class="sys-note" style="margin-bottom:12px;">Deploy and Docker run code on this server. Treat a key with either like SSH access.</p>
+      <button class="btn btn-primary" id="mcpBtn">Create key</button>
+    </form>
+    <div id="mcpNew" style="display:none;margin-top:16px;padding:14px;border:1px solid var(--primary);border-radius:var(--radius-lg);">
+      <strong>Connect Claude Code: run this on your own computer</strong>
+      <ol class="mcp-steps">
+        <li>Copy the command below now. The key in it is not shown again.</li>
+        <li>On the computer where you use Claude Code, open a terminal (PowerShell on Windows, Terminal on Mac or Linux). Not on this server, and <strong>not in the Claude chat</strong>: the key would stay in the chat history.</li>
+        <li>Paste the command there and press Enter.</li>
+        <li>Run <code>claude mcp list</code>. It should show <code>dockliner</code> as connected.</li>
+        <li>Start a new Claude Code session and ask, for example, "show my DockLiner projects".</li>
+      </ol>
+      <pre id="mcpCmd" style="white-space:pre-wrap;word-break:break-all;margin:10px 0;"></pre>
+      <button type="button" class="btn btn-secondary btn-sm" onclick="navigator.clipboard ? navigator.clipboard.writeText(document.getElementById('mcpCmd').textContent).then(()=>showToast('Copied')) : showToast('Select the text and copy it','error')">Copy command</button>
+    </div>
+    <style>.mcp-steps{margin:10px 0;padding-left:20px;font-size:13px;line-height:1.6;color:var(--ink)}</style>
+    <div id="mcpKeys" style="margin-top:16px;overflow-x:auto;"></div>
+  </div>
+</div>
+
+<!-- System / Update / About -->
+<div class="settings-view" data-view="system" id="system">
+  <div class="card">
+    <h2 class="section-title">System &amp; Updates</h2>
+    <div class="sys-grid">
+      <div class="sys-tile">
+        <label>Version</label>
+        <div class="sys-value">{{ app_version or '-' }}</div>
+        <div class="sys-sub">{% if git_info.git %}{{ git_info.branch }} @ <code>{{ git_info.commit }}</code>{% else %}not a git install{% endif %}</div>
+      </div>
+      <div class="sys-tile">
+        <label>Installed commit</label>
+        <div class="sys-value sys-commit" title="{{ git_info.commit_subject or '' }}">{{ git_info.commit_subject or '-' }}</div>
+        <div class="sys-sub" id="sys-commit-date" data-date="{{ git_info.commit_date or '' }}">{{ git_info.commit_date or '' }}</div>
+      </div>
+      <div class="sys-tile">
+        <label>Updates</label>
+        <div class="sys-value" id="sys-update-status"><span style="color:var(--muted)">Checking...</span></div>
+        <div class="sys-sub" id="sys-update-sub"></div>
+      </div>
+    </div>
+    <div class="sys-actions">
+      <button class="btn btn-primary" id="sysUpdateBtn" onclick="DLUpdate.open()"><span class="material-symbols-outlined">system_update_alt</span>Check &amp; update</button>
+      <button class="btn btn-secondary" id="sysRestartBtn" onclick="confirmRestart(this)"><span class="material-symbols-outlined">restart_alt</span>Restart DockLiner</button>
+      <a class="btn btn-secondary" href="https://github.com/QudsLab/DockLiner" target="_blank" rel="noopener"><span class="material-symbols-outlined">open_in_new</span>GitHub</a>
+    </div>
+    <p class="sys-note">Updates pull the latest commit with git, install any new Python packages, keep your <code>.env</code> and local edits, then restart in place. The page reconnects by itself.</p>
+  </div>
+</div>
+<style>
+.sys-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin-top:12px}
+.sys-tile{background:var(--surface-soft);border:1px solid var(--hairline);border-radius:var(--radius-lg);padding:14px;min-width:0}
+.sys-tile label{font-size:11px;text-transform:uppercase;letter-spacing:.8px;color:var(--muted)}
+.sys-value{font-size:20px;color:var(--ink);margin-top:6px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sys-commit{font-size:14px}
+.sys-sub{font-size:12px;color:var(--muted);margin-top:4px}
+.sys-sub code{color:var(--primary)}
+.sys-actions{display:flex;gap:10px;flex-wrap:wrap;margin-top:16px}
+.sys-note{color:var(--muted);font-size:12px;margin:12px 0 0;line-height:1.6}
+@media (max-width:768px){
+  .sys-grid{grid-template-columns:1fr}
+  .sys-actions{display:grid;grid-template-columns:1fr 1fr}
+  .sys-actions .btn:first-child{grid-column:1 / -1}
+  .sys-actions .btn{min-height:44px}
+}
+</style>
 
 <!-- Appearance -->
 <div class="settings-view" data-view="appearance" id="appearance">
@@ -123,158 +254,6 @@
     <p style="color:var(--muted);font-size:12px;margin-top:16px;line-height:1.6;">
       Each theme is built with WCAG contrast science: headings and body text stay readable, borders stay visible, and accents stay distinct. Pick a preset, then fine-tune font and contrast boost. Everything is saved to cookies and applies across every page.
     </p>
-  </div>
-</div>
-
-<!-- Docker -->
-<!-- Docker resources moved to Dashboard; daemon controls now on Dashboard too -->
-
-<!-- Access Tokens -->
-<div class="settings-view" data-view="tokens" id="tokens">
-  <div class="card" id="tokensCard" data-live>
-    <h2 class="section-title">Access Tokens</h2>
-    <form id="tokenForm" action="/api/tokens/web" method="POST" style="margin-top:12px;">
-      <div class="form-row">
-        <div class="form-col"><label>Name</label><input class="input" id="tokenName" name="name" required placeholder="github-pat-1" value="{{ request.query_params.get('name','') }}"></div>
-        <div class="form-col"><label>Token</label><input class="input" id="tokenValue" name="token" required type="password" placeholder="ghp_..."></div>
-        <div class="form-col" style="align-self:end;"><button type="submit" class="btn btn-primary has-icon" id="tokenAddBtn"><svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg> Add Token</button></div>
-      </div>
-    </form>
-    <div id="tokenAddStatus" style="margin-top:8px;font-size:13px;">
-      {% if request.query_params.get('token_ok') %}<span style="color:var(--success)">Token saved. Click <strong>Test</strong> next to it to verify.</span>
-      {% elif request.query_params.get('token_error') %}<span style="color:var(--error)">Failed to save token: {{ request.query_params.get('token_error') }}</span>
-      {% endif %}
-    </div>
-    <noscript><p style="color:var(--error);font-size:13px;">JavaScript is required to add tokens securely.</p></noscript>
-    {% if tokens %}
-    <table class="table" style="margin-top:16px;">
-      <thead><tr><th>Name</th><th>Provider</th><th>Created</th><th>Status</th><th>Actions</th></tr></thead>
-      <tbody>
-      {% for t in tokens %}
-        <tr data-token-id="{{ t.id }}"><td>{{ t.name }}</td><td>GitHub</td><td>{{ t.created_at.strftime('%Y-%m-%d %H:%M') }}</td><td class="token-status">—</td><td><button type="button" class="btn btn-secondary btn-sm" onclick="testToken({{ t.id }},this)">Test</button> <button type="button" class="btn btn-danger btn-sm" onclick="if(typeof confirmDeleteToken==='function'){confirmDeleteToken({{ t.id }})}else{showConfirmModal('Delete token?', 'This token will be removed permanently.', 'Delete', 'btn-danger', ()=>{ fetch('/api/tokens/{{ t.id }}',{method:'DELETE'}).then(()=>softRefresh()); });}">Delete</button></td></tr>
-      {% endfor %}
-      </tbody>
-    </table>
-    {% else %}<p style="color:var(--muted);margin-top:12px;">No tokens yet.</p>{% endif %}
-  </div>
-</div>
-
-<!-- Password -->
-<div class="settings-view" data-view="password" id="password">
-  <div class="card">
-    <h2 class="section-title">Password</h2>
-    <p id="pwDefault" style="display:none;color:var(--error);font-size:13px;">The default password is public. Change it now.</p>
-    <form id="pwForm" style="margin-top:12px;" onsubmit="changePassword(event)">
-      <input type="text" name="username" autocomplete="username" hidden>
-      <div class="form-row">
-        <div class="form-col"><label for="pwCurrent">Current password</label><input class="input" id="pwCurrent" type="password" autocomplete="current-password" required></div>
-        <div class="form-col"><label for="pwNew">New password (12+ characters)</label><input class="input" id="pwNew" type="password" autocomplete="new-password" minlength="12" required></div>
-        <div class="form-col" style="align-self:end;"><button class="btn btn-primary" id="pwBtn">Change password</button></div>
-      </div>
-    </form>
-  </div>
-</div>
-
-<!-- Remote access (MCP) -->
-<div class="settings-view" data-view="mcp" id="mcp">
-  <div class="card" id="mcpCard" style="display:none;">
-    <h2 class="section-title">Remote access (MCP)</h2>
-    <p class="sys-note">Lets an AI client such as Claude Code manage this server over HTTPS. Endpoint: <code id="mcpUrl"></code>. It is off until a key exists. Create a key to get the command that connects Claude Code.</p>
-    <p id="mcpHttp" style="display:none;color:var(--warning);font-size:13px;">This page is not on HTTPS. The endpoint refuses remote connections until DockLiner is behind an HTTPS proxy.</p>
-    <form id="mcpForm" style="margin-top:12px;" onsubmit="createMcpKey(event)">
-      <div class="form-row">
-        <div class="form-col"><label for="mcpName">Name</label><input class="input" id="mcpName" required maxlength="60" placeholder="my-laptop"></div>
-        <div class="form-col"><label for="mcpDays">Expires after</label><select class="input" id="mcpDays"><option value="7">7 days</option><option value="30">30 days</option><option value="90" selected>90 days</option><option value="365">1 year</option></select></div>
-      </div>
-      <div style="display:grid;gap:8px;margin:12px 0;font-size:13px;color:var(--ink);">
-        <label><input type="checkbox" name="mcpScope" value="read" checked> <strong>Read</strong>: status, logs, versions</label>
-        <label><input type="checkbox" name="mcpScope" value="files"> <strong>Files</strong>: read and change project files, including their .env</label>
-        <label><input type="checkbox" name="mcpScope" value="deploy"> <strong>Deploy</strong>: add projects, deploy any version, start and stop</label>
-        <label><input type="checkbox" name="mcpScope" value="docker"> <strong>Docker</strong>: start, stop, remove and run commands in any container</label>
-        <label><input type="checkbox" name="mcpScope" value="system"> <strong>System</strong>: upgrade DockLiner</label>
-      </div>
-      <p class="sys-note" style="margin-bottom:12px;">Deploy and Docker run code on this server. Treat a key with either like SSH access.</p>
-      <button class="btn btn-primary" id="mcpBtn">Create key</button>
-    </form>
-    <div id="mcpNew" style="display:none;margin-top:16px;padding:14px;border:1px solid var(--primary);border-radius:var(--radius-lg);">
-      <strong>Connect Claude Code: run this on your own computer</strong>
-      <ol class="mcp-steps">
-        <li>Copy the command below now. The key in it is not shown again.</li>
-        <li>On the computer where you use Claude Code, open a terminal (PowerShell on Windows, Terminal on Mac or Linux). Not on this server, and <strong>not in the Claude chat</strong>: the key would stay in the chat history.</li>
-        <li>Paste the command there and press Enter.</li>
-        <li>Run <code>claude mcp list</code>. It should show <code>dockliner</code> as connected.</li>
-        <li>Start a new Claude Code session and ask, for example, "show my DockLiner projects".</li>
-      </ol>
-      <pre id="mcpCmd" style="white-space:pre-wrap;word-break:break-all;margin:10px 0;"></pre>
-      <button type="button" class="btn btn-secondary btn-sm" onclick="navigator.clipboard ? navigator.clipboard.writeText(document.getElementById('mcpCmd').textContent).then(()=>showToast('Copied')) : showToast('Select the text and copy it','error')">Copy command</button>
-    </div>
-    <style>.mcp-steps{margin:10px 0;padding-left:20px;font-size:13px;line-height:1.6;color:var(--ink)}</style>
-    <div id="mcpKeys" style="margin-top:16px;overflow-x:auto;"></div>
-  </div>
-</div>
-
-<!-- System / Update / About -->
-<div class="settings-view" data-view="system" id="system">
-  <div class="card">
-    <h2 class="section-title">System &amp; Updates</h2>
-    <div class="sys-grid">
-      <div class="sys-tile">
-        <label>Version</label>
-        <div class="sys-value">{{ app_version or '-' }}</div>
-        <div class="sys-sub">{% if git_info.git %}{{ git_info.branch }} @ <code>{{ git_info.commit }}</code>{% else %}not a git install{% endif %}</div>
-      </div>
-      <div class="sys-tile">
-        <label>Installed commit</label>
-        <div class="sys-value sys-commit" title="{{ git_info.commit_subject or '' }}">{{ git_info.commit_subject or '-' }}</div>
-        <div class="sys-sub" id="sys-commit-date" data-date="{{ git_info.commit_date or '' }}">{{ git_info.commit_date or '' }}</div>
-      </div>
-      <div class="sys-tile">
-        <label>Updates</label>
-        <div class="sys-value" id="sys-update-status"><span style="color:var(--muted)">Checking...</span></div>
-        <div class="sys-sub" id="sys-update-sub"></div>
-      </div>
-    </div>
-    <div class="sys-actions">
-      <button class="btn btn-primary" id="sysUpdateBtn" onclick="DLUpdate.open()"><span class="material-symbols-outlined">system_update_alt</span>Check &amp; update</button>
-      <button class="btn btn-secondary" id="sysRestartBtn" onclick="confirmRestart(this)"><span class="material-symbols-outlined">restart_alt</span>Restart DockLiner</button>
-      <a class="btn btn-secondary" href="https://github.com/QudsLab/DockLiner" target="_blank" rel="noopener"><span class="material-symbols-outlined">open_in_new</span>GitHub</a>
-    </div>
-    <p class="sys-note">Updates pull the latest commit with git, install any new Python packages, keep your <code>.env</code> and local edits, then restart in place. The page reconnects by itself.</p>
-    <hr style="border:none;border-top:1px solid var(--hairline);margin:20px 0;">
-    <button class="btn btn-ghost btn-sm" onclick="showLogoutModal()"><span class="material-symbols-outlined">logout</span>Logout</button>
-  </div>
-</div>
-<style>
-.sys-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin-top:12px}
-.sys-tile{background:var(--surface-soft);border:1px solid var(--hairline);border-radius:var(--radius-lg);padding:14px;min-width:0}
-.sys-tile label{font-size:11px;text-transform:uppercase;letter-spacing:.8px;color:var(--muted)}
-.sys-value{font-size:20px;color:var(--ink);margin-top:6px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.sys-commit{font-size:14px}
-.sys-sub{font-size:12px;color:var(--muted);margin-top:4px}
-.sys-sub code{color:var(--primary)}
-.sys-actions{display:flex;gap:10px;flex-wrap:wrap;margin-top:16px}
-.sys-note{color:var(--muted);font-size:12px;margin:12px 0 0;line-height:1.6}
-@media (max-width:768px){
-  .sys-grid{grid-template-columns:1fr}
-  .sys-actions{display:grid;grid-template-columns:1fr 1fr}
-  .sys-actions .btn:first-child{grid-column:1 / -1}
-  .sys-actions .btn{min-height:44px}
-}
-</style>
-
-<!-- Database Migrations -->
-<div class="settings-view" data-view="migrations" id="migrations">
-  <div class="card">
-    <h2 class="section-title">Database Migrations</h2>
-    <div id="migrationStatus"></div>
-    <div id="migrationList" style="margin-top:12px;"></div>
-    <div id="migrationActions" style="margin-top:16px; display:none;">
-      <button class="btn btn-danger" onclick="runSelectedMigrations()">Run selected migrations</button>
-    </div>
-    <div class="sys-actions">
-    <a class="btn btn-secondary btn-sm" href="/settings/database">Open Database &amp; Migrations page →</a>
-    <a class="btn btn-secondary btn-sm" href="/settings/config">Edit Configuration (.env) →</a>
-    </div>
   </div>
 </div>
 
@@ -445,7 +424,6 @@ function revokeMcpKey(id){
 }
 
 loadAppearance();
-loadMigrations();
 loadMcpKeys();
 refreshVersion();
 
@@ -483,88 +461,5 @@ function confirmDeleteToken(id){
     fetch('/api/tokens/'+id,{method:'DELETE'}).then(r=>{ showToast(r.ok?'Token deleted':'Delete failed', r.ok?'success':'error'); softRefresh(); });
   });
 }
-function showLogoutModal(){
-  showConfirmModal('Logout?', 'You will be signed out of DockLiner.', 'Logout', 'btn-ghost', ()=>{
-    fetch('/api/logout',{method:'POST'}).then(()=>location.href='/login');
-  });
-}
-
-// ---- Database migrations UI ----
-let pendingOps = [];
-
-function loadMigrations(){
-  fetch('/api/migrations')
-    .then(r => r.json())
-    .then(data => {
-      pendingOps = data.ops || [];
-      const statusEl = document.getElementById('migrationStatus');
-      const listEl = document.getElementById('migrationList');
-      const actionsEl = document.getElementById('migrationActions');
-      if (!pendingOps.length) {
-        statusEl.innerHTML = '<p style="color:var(--success);font-size:14px;">Schema is up to date.</p>';
-        listEl.innerHTML = '';
-        actionsEl.style.display = 'none';
-        return;
-      }
-      const high = pendingOps.filter(o => o.risk === 'high').length;
-      statusEl.innerHTML = `<p style="color:var(--warning);font-size:14px;"><strong>${pendingOps.length} pending migration${pendingOps.length === 1 ? '' : 's'}</strong> · ${high} high-risk operation${high === 1 ? '' : 's'}.</p>`;
-      listEl.innerHTML = pendingOps.map((op, i) => `
-        <div style="border:1px solid var(--hairline);border-radius:var(--radius-md);padding:12px;margin-bottom:10px;background:var(--surface-soft);">
-          <label style="display:flex;align-items:flex-start;gap:10px;cursor:pointer;">
-            <input type="checkbox" class="migration-checkbox" data-idx="${i}" checked style="margin-top:4px;">
-            <div style="flex:1;">
-              <div style="font-weight:600;color:var(--ink);font-size:14px;">${escapeHtml(op.message)}</div>
-              <div style="margin-top:6px;font-size:12px;color:var(--muted);font-family:var(--font-mono);white-space:pre-wrap;word-break:break-word;background:var(--surface-dark);padding:8px;border-radius:var(--radius-sm);">${escapeHtml(op.sql)}</div>
-              <div style="margin-top:6px;"><span class="risk-badge ${op.risk}">${op.risk.toUpperCase()} RISK</span></div>
-            </div>
-          </label>
-        </div>
-      `).join('');
-      actionsEl.style.display = 'block';
-    })
-    .catch(e => {
-      document.getElementById('migrationStatus').innerHTML = `<p style="color:var(--error);font-size:14px;">Could not load migrations: ${escapeHtml(e.message)}</p>`;
-    });
-}
-
-function runSelectedMigrations(){
-  const checked = Array.from(document.querySelectorAll('.migration-checkbox:checked'));
-  if (!checked.length) return;
-  const selected = checked.map(cb => pendingOps[parseInt(cb.dataset.idx)]);
-  const high = selected.filter(o => o.risk === 'high');
-  const sql = selected.map(o => o.sql);
-
-  let warning = selected.length === 1
-    ? selected[0].message
-    : `${selected.length} operations will be applied.`;
-  if (high.length) {
-    warning += `\n\n${high.length} HIGH-RISK operation${high.length === 1 ? '' : 's'} may remove data, columns, or entire tables. This cannot be undone.`;
-  }
-  warning += '\n\nBack up your database before continuing.';
-
-  showConfirmModal('Apply migrations?', warning, 'Apply', 'btn-danger', () => {
-    fetch('/api/migrations/run', {
-      method: 'POST',
-      headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({sql})
-    })
-    .then(r => {
-      if (!r.ok) throw new Error('Server returned ' + r.status);
-      return r.json();
-    })
-    .then(d => {
-      showInfoModal('Migrations applied', `${d.applied} SQL statement${d.applied === 1 ? '' : 's'} executed.`);
-      loadMigrations();
-    })
-    .catch(e => showErrorModal('Migration failed', e.message));
-  });
-}
-
-function escapeHtml(s){
-  return String(s).replace(/\u0026/g,'\u0026amp;').replace(/\u003c/g,'\u0026lt;').replace(/\u003e/g,'\u0026gt;').replace(/"/g,'\u0026quot;');
-}
-
-// ---- Custom modals for daemon control ----
-// NOTE: Docker daemon controls moved to Dashboard; no daemon UI in Settings anymore.
 </script>
 {% endblock %}

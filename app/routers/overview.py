@@ -12,7 +12,6 @@ from app.core.config import settings
 from app.services import jobs, resource_history
 from app.services import overview_service as overview
 from app.services.cleanup_service import CleanupService
-from app.services.dockliner_service import DockLinerService
 from app.services.monitoring_service import AuditService
 
 router = APIRouter(prefix="/api/overview", dependencies=[Depends(require_auth)])
@@ -26,18 +25,6 @@ def dashboard(db: Session = Depends(get_db)):
 @router.get("/docker")
 def docker():
     return overview.docker()
-
-
-@router.get("/containers")
-def containers():
-    keys = ("ID", "Names", "Image", "State", "Status", "Ports")
-    return {"containers": [{k: c.get(k) or "" for k in keys} for c in DockLinerService.list_containers()]}
-
-
-@router.get("/images")
-def images():
-    keys = ("ID", "Repository", "Tag", "Size")
-    return {"images": [{k: i.get(k) or "" for k in keys} for i in DockLinerService.list_images()]}
 
 
 @router.get("/projects")

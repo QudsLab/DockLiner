@@ -1,0 +1,99 @@
+{% extends "base.html" %}
+{% block title %}Monitor — DockLiner{% endblock %}
+{% block content %}
+<h1 class="sr-only">Monitor</h1>
+<style>
+.mon{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;align-items:start} .mon .panel{margin:0} .mon .wide{grid-column:1/-1}
+.facts4{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:16px} .fact small{display:block;color:var(--muted);font-size:12.5px} .fact b{display:block;font-size:1.5rem;font-weight:500;color:var(--ink);margin-top:2px;font-variant-numeric:tabular-nums} .fact span{font-size:12px;color:var(--muted)}
+.cores{display:grid;grid-template-columns:repeat(auto-fill,minmax(110px,1fr));gap:8px 16px;margin-top:16px;font-size:12px} .cores div > span{display:flex;justify-content:space-between}
+.proc-name{display:block;max-width:420px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap} .proc-name small{color:var(--muted)}
+th button.sort{border:0;background:none;color:inherit;font:inherit;padding:0} th button.sort[aria-pressed=true]{color:var(--primary);font-weight:600}
+.tall{max-height:520px;overflow:auto} .tall thead th{position:sticky;top:0;background:var(--surface-card);z-index:1}
+.disk{padding:10px 0;border-bottom:1px solid var(--hairline);font-size:13px} .disk:last-child{border:0} .disk > div{display:flex;justify-content:space-between;gap:12px} .disk b{color:var(--ink);font-weight:600} .disk p{margin:4px 0 0;font-size:12px;color:var(--muted)}
+@media(max-width:1100px){.mon{grid-template-columns:minmax(0,1fr)}} @media(max-width:768px){.facts4{grid-template-columns:1fr 1fr}.proc-name{max-width:190px}}
+</style>
+<div class="mon">
+  <section class="panel wide"><h2>Right now</h2><div class="facts4" id="now"></div><div class="cores" id="cores"></div></section>
+  <section class="panel wide">
+    <h2>Processes <small id="procNote"></small>
+      <span class="seg" style="margin-left:auto;font-size:13px" role="group" aria-label="Period"><button type="button" data-when="live" aria-pressed="true">Live</button><button type="button" data-when="1h" aria-pressed="false">1 hour</button><button type="button" data-when="24h" aria-pressed="false">24 hours</button><button type="button" data-when="7d" aria-pressed="false">7 days</button><button type="button" data-when="30d" aria-pressed="false">1 month</button></span></h2>
+    <div class="scroll-x tall"><table class="rows" id="procs"></table></div>
+  </section>
+  <section class="panel"><h2>Do the apps answer? <small>checked every minute, last 24 hours</small></h2><div class="scroll-x"><table class="rows" id="sites"></table></div></section>
+  <section class="panel"><h2>Disks</h2><div id="disks"></div></section>
+  <section class="panel wide"><h2>Open ports <small>what this server listens on</small></h2><div class="scroll-x tall"><table class="rows" id="ports"></table></div></section>
+</div>
+<script src="{{ static_url('js/server.js') }}"></script>
+<script>
+const $ = id => document.getElementById(id), h = escapeHtml;
+const pct = v => v === null || v === undefined ? '-' : (v >= 10 ? v.toFixed(0) : v.toFixed(1)) + '%';
+const perSec = v => v ? sized(v) + '/s' : '-';
+const bar = (v, limit = 90) => `<span class="mini"><i class="${v >= limit ? 'bad' : ''}" style="width:${Math.min(100, v)}%"></i></span>`;
+$('now').innerHTML = skeleton(1); $('procs').innerHTML = `<tbody><tr><td>${skeleton(4)}</td></tr></tbody>`;
+
+let disks = [];
+const loadNow = liveData('/api/server/now', d => {
+  const fact = (name, value, note, meter) => `<div class="fact"><small>${name}</small><b>${value}</b><span>${note}</span>${meter === undefined ? '' : bar(meter)}</div>`;
+  const cpu = d.cores.reduce((a, b) => a + b, 0) / (d.cores.length || 1);
+  $('now').innerHTML = fact('Processor', pct(cpu), d.load ? 'Load ' + d.load.join(', ') + ' (1, 5, 15 min)' : d.cores.length + ' cores', cpu) + fact('Memory', pct(d.ram.percent), sized(d.ram.used) + ' of ' + sized(d.ram.total), d.ram.percent) +
+    fact('Swap', d.swap.total ? pct(d.swap.percent) : 'None', d.swap.total ? sized(d.swap.used) + ' of ' + sized(d.swap.total) : 'This server has no swap', d.swap.total ? d.swap.percent : undefined) + fact('Running for', lasting(Date.now() / 1000 - d.up_since), d.processes + ' processes');
+  $('cores').innerHTML = d.cores.map((v, i) => `<div><span><span class="dim">Core ${i + 1}</span>${pct(v)}</span>${bar(v)}</div>`).join('');
+  disks = d.disks; drawDisks();
+}, $('now'));
+let growth = {};
+function drawDisks(){
+  $('disks').innerHTML = disks.map(d => {
+    const p = growth[d.name] || [], first = p[0], last = p[p.length - 1], days = first ? (last[0] - first[0]) / 86400 : 0;
+    const daily = days >= .5 ? (last[1] - first[1]) / days : null;
+    const text = daily === null ? '' : daily > 1048576 ? `Grows ${sized(daily)} a day. Full in about ${lasting((d.total - d.used) / daily * 86400)}.` : daily < -1048576 ? `Shrinks ${sized(-daily)} a day.` : 'Hardly changes.';
+    return `<div class="disk"><div><b>${h(d.name)}</b><span>${sized(d.used)} of ${sized(d.total)} (${pct(d.percent)})</span></div>${bar(d.percent)}<p>${sized(d.total - d.used)} free. ${text}</p></div>`;
+  }).join('') || '<div class="none">No disks found.</div>';
+}
+whenVisible($('disks'), () => liveData('/api/server/disks/history?range=30d', d => { growth = Object.fromEntries(d.disks.map(x => [x.name, x.points])); drawDisks(); }));
+
+let when = 'live', sort = 'cpu', turn = 0;
+const COLS = [['cpu', 'CPU'], ['ram', 'Memory'], ['disk_read', 'Disk read'], ['disk_write', 'Disk write']];
+const shown = {cpu: pct, ram: sized, disk_read: perSec, disk_write: perSec};
+let procs = [];
+function drawProcs(){
+  const live = when === 'live';
+  procs.sort((a, b) => (b[sort] || 0) - (a[sort] || 0));
+  $('procs').innerHTML = `<thead><tr><th>Program</th>${live ? '<th>User</th>' : ''}${COLS.map(([k, t]) => `<th class="num"><button type="button" class="sort" data-sort="${k}" aria-pressed="${k === sort}">${t}</button></th>`).join('')}${live ? '<th></th>' : '<th class="num">Peak CPU</th><th class="num">Peak memory</th><th class="num">Last seen</th>'}</tr></thead><tbody>` +
+    (procs.slice(0, 40).map(p => `<tr><td><span class="proc-name" title="${h(p.command || p.name)}">${h(p.name)} <small>${live ? p.pid : p.count > 1 ? '×' + p.count : ''}</small></span></td>${live ? `<td class="dim">${h((p.user || '').split('\\').pop())}</td>` : ''}${COLS.map(([k]) => `<td class="num">${shown[k](p[k])}</td>`).join('')}${live ?
+      `<td class="num"><button type="button" class="icon-btn" data-end="${p.pid}" title="End" aria-label="End ${h(p.name)}">${icon('cancel')}</button></td>` : `<td class="num">${pct(p.cpu_max)}</td><td class="num">${sized(p.ram_max)}</td><td class="num dim">${moment(p.last_seen)}</td>`}</tr>`).join('') || '<tr><td class="none" colspan="9">Nothing recorded yet. The first numbers come after two minutes.</td></tr>') + '</tbody>';
+}
+async function loadProcs(){
+  const mine = ++turn;
+  try{
+    const d = await callApi(when === 'live' ? '/api/server/processes' : `/api/server/processes/history?range=${when}&by=${sort}`);
+    if(mine !== turn) return;
+    procs = d.processes;
+    $('procNote').textContent = when === 'live' ? d.total + ' running' : 'average over the period';
+    drawProcs();
+  }catch(e){ if(!procs.length) $('procs').innerHTML = `<tbody><tr><td class="none">${h(e.message)}</td></tr></tbody>`; }
+}
+document.querySelectorAll('[data-when]').forEach(b => b.onclick = () => { when = b.dataset.when; document.querySelectorAll('[data-when]').forEach(x => x.setAttribute('aria-pressed', x === b)); procs = []; loadProcs(); });
+$('procs').onclick = e => {
+  const s = e.target.closest('[data-sort]'), end = e.target.closest('[data-end]');
+  if(s){ sort = s.dataset.sort; when === 'live' ? drawProcs() : loadProcs(); }
+  if(end){
+    const p = procs.find(x => x.pid == end.dataset.end);
+    const ask = force => showConfirmModal((force ? 'Force ' : 'End ') + p.name + (force ? ' to end?' : '?'), (force ? 'It did not end by itself. What it has not saved is lost. ' : 'It is asked to close. Whatever depends on it stops working. ') + (p.command || '').slice(0, 160), force ? 'Force' : 'End it', 'btn-danger', () => attempt(null, async () => {
+      try{ const r = await callApi(`/api/server/processes/${p.pid}/end${force ? '?force=true' : ''}`); if(!r.ended && !force) setTimeout(() => ask(true), 300); else showToast(p.name + ' ended'); }catch(x){ showToast(x.message, 'error'); }
+      loadProcs();
+    }));
+    ask(false);
+  }
+};
+loadProcs();
+autoRefresh(3000, () => { loadNow.idle(); if(when === 'live') loadProcs(); });
+
+const loadSites = liveData('/api/server/sites?range=24h', d => {
+  $('sites').innerHTML = d.sites.length ? '<thead><tr><th>App</th><th>Now</th><th class="num">Answered</th><th class="num">Usual time</th><th class="num">Slowest</th></tr></thead><tbody>' + d.sites.map(s => `<tr><td>${h(s.project)} <span class="dim">${s.port}</span></td><td><span class="state ${s.now ? 'ok' : 'bad'}">${s.now ? 'Answers' : 'Down'}</span></td><td class="num">${s.up}%</td><td class="num">${s.ms === null ? '-' : s.ms + ' ms'}</td><td class="num">${s.ms_max} ms</td></tr>`).join('') + '</tbody>' : '<tbody><tr><td class="none">Nothing checked yet. Apps with an open port are checked every minute.</td></tr></tbody>';
+}, $('sites'));
+const loadPorts = liveData('/api/server/ports', d => {
+  $('ports').innerHTML = d.denied ? '<tbody><tr><td class="none">DockLiner may not read this. Run it as administrator to see the ports.</td></tr></tbody>' : '<thead><tr><th>Port</th><th>Reachable from</th><th>Program</th><th>Container</th></tr></thead><tbody>' + d.ports.map(p => `<tr><td><b>${p.port}</b> <span class="dim">${p.proto}</span></td><td>${p.local ? '<span class="dim">This server only</span>' : 'Everywhere the firewall allows'}</td><td>${h(p.process) || '<span class="dim">unknown</span>'}</td><td>${h(p.container)}${p.project ? ` <span class="dim">${h(p.project)}</span>` : ''}</td></tr>`).join('') + '</tbody>';
+}, $('ports'));
+autoRefresh(60000, () => { loadSites.idle(); loadPorts.idle(); });
+</script>
+{% endblock %}

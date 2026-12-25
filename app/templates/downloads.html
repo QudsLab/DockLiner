@@ -3,7 +3,11 @@
 {% block content %}
 
 <style>
-.dl-card{padding:14px 16px;border:1px solid var(--hairline);border-radius:var(--radius-md);background:var(--surface-card);margin-bottom:12px;animation:slideIn .35s ease-out both;transition:transform .25s ease,opacity .25s ease,height .25s ease,margin .25s ease,padding .25s ease;overflow:hidden}
+#downloads-list{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;align-items:stretch}
+#downloads-list > .empty{grid-column:1/-1}
+@media (max-width:1300px){ #downloads-list{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media (max-width:768px){ #downloads-list{grid-template-columns:minmax(0,1fr)}}
+.dl-card{display:flex;flex-direction:column;padding:14px 16px;border:1px solid var(--hairline);border-radius:var(--radius-md);background:var(--surface-card);animation:slideIn .35s ease-out both;transition:transform .25s ease,opacity .25s ease,height .25s ease,margin .25s ease,padding .25s ease;overflow:hidden}
 .dl-card.deleting{transform:translateX(-100%);opacity:0;height:0!important;margin:0!important;padding-top:0!important;padding-bottom:0!important;border-color:transparent!important;pointer-events:none}
 @keyframes slideIn{from{opacity:0;transform:translateY(12px)}to{opacity:1;transform:translateY(0)}}
 .modal-overlay{position:fixed;inset:0;background:rgba(0,0,0,0.55);z-index:100;display:none;align-items:center;justify-content:center;padding:16px;backdrop-filter:blur(4px)}
@@ -16,17 +20,15 @@
 @media (min-width:769px){ .dl-fab{display:none} }
 .pull-hint{display:none;text-align:center;color:var(--muted);font-size:11px;margin:-8px 0 12px}
 @media (max-width:768px){ .pull-hint{display:block} }
-.dl-header{display:flex;align-items:flex-start;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.dl-header{display:flex;align-items:flex-start;gap:10px}
+.dl-card .actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:auto;padding-top:12px}
 .dl-header .name{font-weight:600;color:var(--ink);font-size:15px;word-break:break-word;flex:1;min-width:0}
-.dl-header .actions{display:flex;align-items:center;gap:8px;flex-shrink:0;flex-wrap:wrap}
 .dl-body{margin-top:8px}
 .dl-card .meta{font-size:12px;color:var(--muted);line-height:1.5}
 .dl-card .error-message{font-size:12px;color:var(--error);background:rgba(239,68,68,0.08);border:1px solid rgba(239,68,68,0.25);border-radius:var(--radius-sm);padding:8px 10px;word-break:break-word;line-height:1.4;margin-top:10px}
-.dl-card .hashes{display:grid;grid-template-columns:1fr;gap:6px;margin-top:10px;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;font-size:12px}
-.dl-card .hash-row{display:flex;gap:8px;align-items:flex-start;word-break:break-all;line-height:1.4;padding:6px 8px;border-radius:var(--radius-sm);background:var(--surface-soft)}
-.dl-card .hash-row.md5{color:#38bdf8}
-.dl-card .hash-row.sha256{color:#a78bfa}
-.dl-card .hash-label{flex-shrink:0;font-weight:600;color:var(--muted);user-select:none;min-width:52px}
+.dl-card .hashes{margin-top:8px;font-size:12px}
+.dl-card .hashes summary{cursor:pointer;color:var(--muted)}
+.dl-card .hashes code{display:block;margin-top:6px;font-family:var(--font-mono);overflow-wrap:anywhere;color:var(--body)}
 .dl-progress{height:6px;background:var(--surface-soft);border-radius:999px;overflow:hidden;margin-top:8px;max-width:320px}
 .dl-progress .bar{height:100%;background:var(--primary);width:0;transition:width .2s}
 .empty{text-align:center;color:var(--muted);padding:40px 0;font-size:14px}
@@ -169,25 +171,24 @@ function renderCard(el, d){
   const deleteLabel = isUntracked(d) ? 'Remove folder' : 'Delete';
   const safeTarget = escapeHtml(deleteTarget);
   buttons += ` <button class="btn btn-danger btn-sm" data-delete-target="${safeTarget}" data-is-folder="${isUntracked(d)}" onclick="deleteDownload(this.dataset.deleteTarget, this.dataset.isFolder==='true')">${deleteLabel}</button>`;
-  const hashes = (d.md5_hash || d.sha256_hash) ? `<div class="hashes">
-    <div class="hash-row md5" title="MD5"><span class="hash-label">MD5:</span> ${escapeHtml(d.md5_hash||'-')}</div>
-    <div class="hash-row sha256" title="SHA256"><span class="hash-label">SHA256:</span> ${escapeHtml(d.sha256_hash||'-')}</div>
-  </div>` : '';
+  const hashes = (d.md5_hash || d.sha256_hash) ? `<details class="hashes"><summary>Checksums</summary><code>MD5 ${escapeHtml(d.md5_hash||'-')}</code><code>SHA256 ${escapeHtml(d.sha256_hash||'-')}</code></details>` : '';
   const errorBlock = d.error_message ? `<div class="error-message">${escapeHtml(d.error_message)}</div>` : '';
   const name = isUntracked(d)
     ? escapeHtml(d.repo || d.extracted_path?.split(/[\\/]/).pop() || 'untracked folder')
     : `${escapeHtml(d.owner||'-')}/${escapeHtml(d.repo||'-')} @ ${escapeHtml(d.ref||'-')}`;
+  const opened = !!el.querySelector('details[open]');
   el.innerHTML = `
     <div class="dl-header">
       <div class="name">${name}</div>
-      <div class="actions">${buttons}</div>
     </div>
     <div class="dl-body">
       <div class="meta">Status: <span class="${statusClass}">${d.status}</span> · ${fmtDate(d.updated_at||d.created_at)} · ${fmtBytes(d.size_bytes)}</div>
       ${hashes}
       ${progress}
       ${errorBlock}
-    </div>`;
+    </div>
+    <div class="actions">${buttons}</div>`;
+  if(opened && el.querySelector('details')) el.querySelector('details').open = true;
 }
 
 let pendingDeleteId = null;

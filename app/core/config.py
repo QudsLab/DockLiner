@@ -84,6 +84,32 @@ def _write_env_value(key: str, value: str) -> bool:
         return False
 
 
+def write_env_values(values: dict) -> None:
+    """Set several variables in .env in one step: the file is never seen half-written."""
+    env_path = Path(".env")
+    lines = env_path.read_text(encoding="utf-8").splitlines() if env_path.exists() else []
+    left = {f"{_ENV_PREFIX}{k}": str(v) for k, v in values.items()}
+    if any("\n" in v or "\r" in v or v != v.strip() for v in left.values()):
+        raise ValueError("A value can't start or end with a space or hold a line break")
+    out = []
+    names = {ln.strip().partition("=")[0].strip() for ln in lines}
+    for ln in lines:
+        name = ln.strip().partition("=")[0].strip()
+        bare = name.lstrip("# ")
+        if name in left:
+            out.append(f"{name}={left.pop(name)}")
+        elif name.startswith("#") and "=" in ln and bare in left and bare not in names:
+            out.append(f"{bare}={left.pop(bare)}")
+        else:
+            out.append(ln)
+    out += [f"{k}={v}" for k, v in left.items()]
+    tmp = env_path.with_name(".env.new")
+    fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write("\n".join(out) + "\n")
+    os.replace(tmp, env_path)
+
+
 def _ensure_secret_key() -> None:
     """If SECRET_KEY is the placeholder, generate a random 256-bit key and write it."""
     if settings.SECRET_KEY and settings.SECRET_KEY != "change-me":
@@ -270,6 +296,12 @@ def resolve_db_type(mode: Optional[str] = None) -> str:
     return requested
 
 
+def server_url(kind: str, driver: str, host: str, port: int, user: str, password: str, name: str) -> str:
+    """A password may hold @, : or /, so the parts are escaped."""
+    from sqlalchemy import URL
+    return URL.create(f"{kind}+{driver}", user, password, host, int(port), name).render_as_string(hide_password=False)
+
+
 def build_database_url(mode: Optional[str] = None, db_type: Optional[str] = None) -> str:
     """Build SQLAlchemy URL from settings, honoring DB_MODE/DB_TYPE."""
     if settings.DATABASE_URL:
@@ -294,7 +326,7 @@ def build_database_url(mode: Optional[str] = None, db_type: Optional[str] = None
         db_name = settings.DB_LIVE_NAME if concrete_mode == "live" else settings.DB_TEST_NAME
         port = port or 3306
         driver = settings.DB_DRIVER if settings.DB_DRIVER and "mysql" in settings.DB_DRIVER else "pymysql"
-        return f"mysql+{driver}://{user}:{password}@{host}:{port}/{db_name}"
+        return server_url("mysql", driver, host, port, user, password, db_name)
 
     if concrete_type in ("postgres", "postgresql"):
         host = settings.DB_LIVE_HOST if concrete_mode == "live" else settings.DB_TEST_HOST
@@ -304,7 +336,7 @@ def build_database_url(mode: Optional[str] = None, db_type: Optional[str] = None
         db_name = settings.DB_LIVE_NAME if concrete_mode == "live" else settings.DB_TEST_NAME
         port = port or 5432
         driver = settings.DB_DRIVER if settings.DB_DRIVER and "psycopg" in settings.DB_DRIVER else "psycopg2"
-        return f"postgresql+{driver}://{user}:{password}@{host}:{port}/{db_name}"
+        return server_url("postgresql", driver, host, port, user, password, db_name)
 
     raise ValueError(f"Unsupported DOCKLINER_DB_TYPE: {settings.DB_TYPE}")
 

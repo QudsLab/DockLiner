@@ -1,0 +1,79 @@
+{% extends "base.html" %}
+{% block title %}Alerts — DockLiner{% endblock %}
+{% block content %}
+<h1 class="sr-only">Alerts</h1>
+<style>
+.al{display:grid;grid-template-columns:minmax(0,3fr) minmax(320px,2fr);gap:14px;align-items:start} .al .panel{margin:0} .al aside{display:grid;gap:14px}
+.alert-row{display:grid;grid-template-columns:auto 1fr auto;gap:12px;padding:12px 0;border-bottom:1px solid var(--hairline);font-size:13px} .alert-row:last-child{border:0}
+.alert-row b{color:var(--ink);font-weight:600} .alert-row p{margin:3px 0 0;color:var(--body);overflow-wrap:anywhere} .alert-row time{color:var(--muted);font-size:12px;white-space:nowrap;text-align:right}
+.alert-row .state{padding-top:6px} .check{display:flex;gap:10px;align-items:flex-start;font-size:13px;color:var(--ink);margin:10px 0} .check input{margin-top:3px}
+.limits{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:12px;margin-bottom:14px}
+@media(max-width:1000px){.al{grid-template-columns:minmax(0,1fr)}.al aside{order:-1}}
+</style>
+<div class="al">
+  <section class="panel"><h2>What happened</h2><div id="list"></div></section>
+  <aside>
+    <section class="panel">
+      <h2>On this device</h2>
+      <p class="hint" id="pushNote">Get a notification from DockLiner, also when it is closed.</p>
+      <div class="bar" style="margin:0"><button type="button" class="btn btn-primary" id="pushOn" hidden>Turn on notifications</button><button type="button" class="btn btn-secondary" id="pushOff" hidden>Turn off here</button><button type="button" class="btn btn-secondary" id="pushTest" hidden>Send a test</button></div>
+    </section>
+    <form class="panel" id="limits">
+      <h2>Tell me when</h2>
+      <div class="limits">
+        <label class="field"><span>Logs in the database over (GB)</span><input class="input" type="number" name="log_gb" min="0.01" step="any" required></label>
+        <label class="field"><span>A disk is fuller than (%)</span><input class="input" type="number" name="disk_percent" min="10" max="99" required></label>
+        <label class="field"><span>Memory is fuller than (%)</span><input class="input" type="number" name="ram_percent" min="10" max="100" required></label>
+      </div>
+      <label class="check"><input type="checkbox" name="sites"><span>An app does not answer for 3 minutes</span></label>
+      <label class="check"><input type="checkbox" name="containers"><span>A container of a project crashes</span></label>
+      <label class="check"><input type="checkbox" name="logins"><span>Someone tries many wrong passwords</span></label>
+      <button class="btn btn-secondary">Save</button>
+    </form>
+  </aside>
+</div>
+<script src="{{ static_url('js/server.js') }}"></script>
+<script>
+const $ = id => document.getElementById(id), h = escapeHtml, form = $('limits');
+$('list').innerHTML = skeleton(3);
+let filled = false, devices = 0;
+const load = liveData('/api/server/alerts', d => {
+  $('list').innerHTML = d.alerts.map(a => `<div class="alert-row"><span class="state ${a.ended ? '' : a.level === 'bad' ? 'bad' : 'warn'}"></span><div><b>${h(a.title)}</b><p>${h(a.body)}</p></div><time>${moment(a.at)}<br>${a.ended ? 'over after ' + lasting(a.ended - a.at) : 'still so'}</time></div>`).join('') || '<div class="none">Nothing has gone wrong. New alerts appear here.</div>';
+  devices = d.devices.length;
+  if(!filled) for(const k in d.limits){ const i = form.elements[k]; if(i.type === 'checkbox') i.checked = d.limits[k]; else i.value = d.limits[k]; }
+  filled = true;
+  if(d.alerts.some(a => !a.seen)) callApi('/api/server/alerts/seen', {}).then(() => document.dispatchEvent(new Event('dl:alerts'))).catch(() => {});
+}, $('list'));
+form.onsubmit = e => { e.preventDefault(); const f = form.elements; attempt(form.querySelector('.btn'), async () => {
+  await callApi('/api/server/alerts/limits', {log_gb: +f.log_gb.value, disk_percent: +f.disk_percent.value, ram_percent: +f.ram_percent.value, sites: f.sites.checked, containers: f.containers.checked, logins: f.logins.checked});
+  showToast('Saved'); setTimeout(load, 1500);
+}); };
+autoRefresh(20000, () => load.idle());
+
+const bytesOf = s => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0));
+async function pushState(){
+  const note = $('pushNote'), can = 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+  const apple = /iPhone|iPad/.test(navigator.userAgent) && !matchMedia('(display-mode: standalone)').matches;
+  let sub = null;
+  if(can) try{ sub = await (await navigator.serviceWorker.ready).pushManager.getSubscription(); }catch(e){}
+  const blocked = can && Notification.permission === 'denied';
+  $('pushOn').hidden = !can || !!sub || blocked; $('pushOff').hidden = $('pushTest').hidden = !sub;
+  note.textContent = !can ? apple ? 'On iPhone, first add DockLiner to the Home Screen (Share, Add to Home Screen) and open it from there.' : 'This browser can\'t get notifications here. It needs a secure (https) address.' :
+    blocked ? 'Notifications are blocked for this site. Allow them in the browser\'s site settings, then come back.' : sub ? 'This device gets a notification for every new alert.' : 'Get a notification from DockLiner, also when it is closed.';
+}
+$('pushOn').onclick = () => attempt($('pushOn'), async () => {
+  if(await Notification.requestPermission() !== 'granted'){ await pushState(); throw new Error('Notifications were not allowed'); }
+  const reg = await navigator.serviceWorker.ready, {key} = await callApi('/api/server/push/key');
+  const s = (await reg.pushManager.subscribe({userVisibleOnly: true, applicationServerKey: bytesOf(key)})).toJSON();
+  try{ await callApi('/api/server/push/subscribe', {endpoint: s.endpoint, ...s.keys}); }catch(e){ const x = await reg.pushManager.getSubscription(); if(x) await x.unsubscribe(); throw e; }
+  showToast('Notifications are on for this device'); pushState();
+});
+$('pushOff').onclick = () => attempt($('pushOff'), async () => {
+  const s = await (await navigator.serviceWorker.ready).pushManager.getSubscription();
+  if(s){ await callApi('/api/server/push/unsubscribe', {endpoint: s.endpoint}); await s.unsubscribe(); }
+  pushState();
+});
+$('pushTest').onclick = () => attempt($('pushTest'), async () => { const r = await callApi('/api/server/push/test', {}); r.sent ? showToast('Sent to ' + r.sent + (r.sent === 1 ? ' device' : ' devices')) : showToast('The push service did not take the message', 'error'); });
+pushState();
+</script>
+{% endblock %}

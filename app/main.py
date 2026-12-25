@@ -7,7 +7,7 @@ from app.core.db import init_db
 from app.core.error_middleware import ErrorLogMiddleware
 from app.core.cache_middleware import NoCacheHTMLMiddleware
 from app.core.migration_middleware import MigrationMiddleware
-from app.routers import api, mcp, overview, pages
+from app.routers import api, mcp, overview, pages, server
 from app.services.dockliner_service import DockLinerService
 
 
@@ -24,6 +24,7 @@ def create_app() -> FastAPI:
     app.mount("/static", StaticFiles(directory="app/static"), name="static")
     app.include_router(pages.router)
     app.include_router(overview.router)
+    app.include_router(server.router)
     app.include_router(api.router)
     app.include_router(mcp.router)
     # Dispose of failed/stale/superseded downloads in the background. Started on
@@ -41,6 +42,11 @@ def create_app() -> FastAPI:
             resource_history.start()
         except Exception as e:  # DockLiner works without it
             print(f"Resource history is off: {e}")
+        try:
+            from app.services import alert_service
+            alert_service.start()
+        except Exception as e:
+            print(f"Alerts are off: {e}")
 
     @app.on_event("startup")
     def _recover_backups() -> None:
@@ -50,6 +56,8 @@ def create_app() -> FastAPI:
         def tidy() -> None:
             recover_interrupted()
             prune_all()
+            from app.services.image_service import sweep
+            sweep()
         threading.Thread(target=tidy, daemon=True).start()  # Docker may be slow to answer
 
     # Operations (build/deploy/update) run in threads of this process, so after a

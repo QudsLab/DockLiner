@@ -1,109 +1,116 @@
 {% extends "base.html" %}
-{% block title %}Database & Migrations — DockLiner{% endblock %}
+{% block title %}Database — DockLiner{% endblock %}
 {% block content %}
-
-<style>
-.db-meta{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:14px;margin-bottom:24px}
-.db-card{background:var(--surface-card);border:1px solid var(--hairline);border-radius:var(--radius-md);padding:14px}
-.db-card h4{margin:0 0 6px;font-size:12px;text-transform:uppercase;letter-spacing:.8px;color:var(--muted)}
-.db-card .value{margin:0;font-size:16px;font-weight:600;color:var(--ink);word-break:break-all}
-.migration-list{background:var(--surface-card);border:1px solid var(--hairline);border-radius:var(--radius-md);overflow:hidden}
-.migration-item{padding:12px 14px;border-bottom:1px solid var(--hairline);display:grid;grid-template-columns:auto 1fr auto;gap:12px;align-items:center}
-.migration-item:last-child{border-bottom:none}
-.migration-item.risk-high{background:rgba(239,68,68,.08)}
-.migration-item.risk-low{background:rgba(34,197,94,.08)}
-.migration-sql{background:var(--surface-dark);color:var(--on-dark);padding:8px 10px;border-radius:6px;font-family:var(--font-mono);font-size:12px;white-space:pre-wrap;word-break:break-word;max-height:120px;overflow:auto}
-.badge{font-size:11px;padding:2px 8px;border-radius:999px;font-weight:600;text-transform:uppercase}
-.badge-low{background:rgba(34,197,94,.15);color:#22c55e}
-.badge-high{background:rgba(239,68,68,.15);color:#ef4444}
-.counts-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:6px 12px}
-.counts-grid .pair{font-size:13px;display:flex;align-items:baseline;justify-content:space-between;gap:8px}
-.counts-grid .name{color:var(--muted)}
-.counts-grid .num{color:var(--primary);font-weight:600;font-variant-numeric:tabular-nums}
-.empty{padding:20px;color:var(--muted);text-align:center}
-.action-bar{display:flex;gap:8px;justify-content:flex-end;margin-bottom:16px}
-</style>
-
 <h1 class="sr-only">Database</h1>
-<div id="dbMeta" class="db-meta">Loading database info…</div>
-
-<div class="action-bar">
-  <a class="btn btn-secondary btn-sm" href="/settings" style="margin-right:auto">← Back to Settings</a>
-  <button class="btn btn-secondary btn-sm" onclick="loadMigrations()">Refresh diff</button>
-  <button class="btn btn-primary btn-sm" onclick="applyMigrations()">Run migrations</button>
+<style>
+.dbp{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;align-items:start} .dbp .panel{margin:0} .dbp .stack{display:grid;gap:14px}
+.where{display:flex;gap:14px;align-items:center} .where > .material-symbols-outlined{font-size:30px;color:var(--primary)} .where b{display:block;color:var(--ink);font-size:16px;font-weight:600} .where span{font-size:13px;overflow-wrap:anywhere}
+.form{display:grid;grid-template-columns:2fr 1fr;gap:12px} .form .full{grid-column:1/-1}
+details.more{grid-column:1/-1;font-size:13px} details.more summary{cursor:pointer;color:var(--ink);padding:4px 0} details.more > div{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:8px}
+.answer{font-size:13px;line-height:1.5;margin:12px 0 0;overflow-wrap:anywhere} .answer.ok{color:var(--success)} .answer.bad{color:var(--error)}
+.total{display:flex;justify-content:space-between;align-items:baseline;gap:12px;font-size:13px} .total b{font-size:1.5rem;font-weight:500;color:var(--ink)}
+.sizebar{position:relative;display:block;height:3px;border-radius:2px;background:var(--hairline);margin-top:5px;overflow:hidden} .sizebar i{position:absolute;inset:0 auto 0 0;background:var(--primary)}
+.op{padding:10px 0;border-top:1px solid var(--hairline);font-size:13px;color:var(--ink)} .op .code{margin-top:6px}
+@media(max-width:1000px){.dbp{grid-template-columns:minmax(0,1fr)}}
+</style>
+<div class="dbp">
+  <div class="stack">
+    <section class="panel"><h2>Where DockLiner keeps its data</h2><div id="where"></div></section>
+    <section class="panel" id="movePanel" hidden>
+      <h2>Move to MySQL</h2>
+      <p class="hint">Fill in the database for DockLiner. All projects, tokens, settings, logs and monitoring numbers are copied, then DockLiner restarts with the new database. The local file stays as it is, so you can go back.</p>
+      <form id="move" autocomplete="off">
+        <div class="form">
+          <label class="field"><span>Server</span><input class="input" name="host" value="127.0.0.1" required spellcheck="false"></label>
+          <label class="field"><span>Port</span><input class="input" name="port" type="number" value="3306" min="1" max="65535" required></label>
+          <label class="field full"><span>Database name</span><input class="input" name="name" value="dockliner" required spellcheck="false"></label>
+          <label class="field"><span>User</span><input class="input" name="user" value="dockliner" required spellcheck="false" autocomplete="off"></label>
+          <label class="field full"><span>Password</span><input class="input" name="password" type="password" required autocomplete="new-password"></label>
+          <details class="more"><summary>The database does not exist yet: create it for me</summary>
+            <p class="hint" style="margin:6px 0 0">Needs a MySQL administrator once. DockLiner creates the database and the user above, and does not keep this login.</p>
+            <div><label class="field"><span>Administrator</span><input class="input" name="admin" placeholder="root" autocomplete="off" spellcheck="false"></label><label class="field"><span>Its password</span><input class="input" name="admin_password" type="password" autocomplete="new-password"></label></div></details>
+        </div>
+        <div class="bar" style="margin:16px 0 0"><button type="button" class="btn btn-secondary" id="test">Test the connection</button><button class="btn btn-primary" id="go">Move the data</button></div>
+        <p class="answer" id="answer" hidden></p>
+      </form>
+      <div id="moving" hidden><p class="hint" id="movingText"></p><span class="mini"><i id="movingBar" style="width:0"></i></span></div>
+    </section>
+    <section class="panel" id="shape"><h2>Table layout</h2><div id="ops"></div></section>
+  </div>
+  <div class="stack">
+    <section class="panel">
+      <h2>Logs and monitoring numbers</h2>
+      <div class="total"><b id="logSize">-</b><span id="logLimit"></span></div><span class="mini"><i id="logBar" style="width:0"></i></span>
+      <div class="bar" style="margin:16px 0 0"><label class="field" style="display:flex;align-items:center;gap:8px;white-space:nowrap">Delete logs older than <select class="input" id="days"><option value="180">6 months</option><option value="90" selected>3 months</option><option value="30">1 month</option><option value="7">1 week</option></select></label><button type="button" class="btn btn-danger" id="clean">Delete</button></div>
+    </section>
+    <section class="panel"><h2>Tables <small id="tableNote"></small></h2><div class="scroll-x"><table class="rows" id="tables"></table></div></section>
+  </div>
 </div>
-
-<div id="migrationList" class="migration-list">
-  <div class="empty">Loading migrations…</div>
-</div>
-
+<script src="{{ static_url('js/server.js') }}"></script>
 <script>
-async function loadInfo(){
-  const r = await fetch('/api/system/db-info');
-  const d = await r.json();
-  const el = document.getElementById('dbMeta');
-  const rowCounts = d.row_counts || {};
-  const counts = Object.entries(rowCounts).map(([t,n]) => `
-    <div class="pair" title="${escapeHtml(t)}">
-      <span class="name">${escapeHtml(t)}</span>
-      <span class="num">${n ?? '—'}</span>
-    </div>`).join('');
-  const countsHtml = counts ? `<div class="counts-grid">${counts}</div>` : '<span style="color:var(--muted)">No tables yet</span>';
-  el.innerHTML = `
-    <div class="db-card"><h4>Connection URL</h4><div class="value">${escapeHtml(d.url || '-')}</div></div>
-    <div class="db-card"><h4>Dialect</h4><div class="value">${escapeHtml(d.dialect || '-')}</div></div>
-    <div class="db-card"><h4>Tables in DB</h4><div class="value">${(d.existing_tables || []).length}</div></div>
-    <div class="db-card"><h4>Missing tables</h4><div class="value">${(d.missing_tables || []).length || 'None'}</div></div>
-    <div class="db-card"><h4>Orphan tables</h4><div class="value">${(d.orphan_tables || []).length || 'None'}</div></div>
-    <div class="db-card"><h4>Row counts</h4><div class="value" style="font-size:13px">${countsHtml}</div></div>
-  `;
-  renderDiff(d.diff || []);
-}
+const $ = id => document.getElementById(id), h = escapeHtml, form = $('move');
+const KIND = {log: 'Log', monitor: 'Monitoring', data: 'Data'};
+$('where').innerHTML = skeleton(1); $('tables').innerHTML = `<tbody><tr><td>${skeleton(4)}</td></tr></tbody>`;
+let locked = false, moving = false;
+const load = liveData('/api/server/database', d => {
+  const file = d.kind === 'sqlite', name = {sqlite: 'A local file (SQLite)', mysql: 'MySQL', postgresql: 'PostgreSQL'}[d.kind];
+  $('where').innerHTML = `<div class="where">${icon(file ? 'draft' : 'database')}<div><b>${name} ${file ? '' : h(d.version)}</b><span>${file ? h(d.name) : `${h(d.name)} on ${h(d.server)}, as ${h(d.user)}`}</span></div></div><div class="bar" style="margin:14px 0 0"><a class="btn btn-secondary btn-sm" href="/api/server/database/copy">Download a copy</a></div>`;
+  $('movePanel').hidden = !file;
+  locked = d.locked;
+  if(d.move.state === 'running' && !moving) follow();
+  $('logSize').textContent = sized(d.log_bytes);
+  $('logLimit').innerHTML = `alert above ${d.log_limit_gb} GB, <a href="/alerts" style="color:var(--primary)">change</a>`;
+  const part = d.log_bytes / (d.log_limit_gb * 1073741824) * 100;
+  $('logBar').style.width = Math.min(100, part) + '%'; $('logBar').className = part >= 100 ? 'bad' : '';
+  const most = Math.max(1, ...d.tables.map(t => t.bytes));
+  $('tableNote').textContent = `${d.tables.length}, ${sized(d.tables.reduce((a, t) => a + t.bytes, 0))}`;
+  $('tables').innerHTML = '<thead><tr><th>Table</th><th>Holds</th><th class="num">Rows</th><th class="num">Size</th></tr></thead><tbody>' + d.tables.map(t => `<tr><td>${h(t.database && t.database !== d.name ? t.database + '.' : '')}${h(t.name)}<span class="sizebar"><i style="width:${t.bytes / most * 100}%"></i></span></td><td class="dim">${KIND[t.kind]}</td><td class="num">${t.rows.toLocaleString()}</td><td class="num">${sized(t.bytes)}</td></tr>`).join('') + '</tbody>';
+}, $('where'));
 
-async function loadMigrations(){
-  const r = await fetch('/api/migrations');
-  const d = await r.json();
-  renderDiff(d.ops || []);
+function say(text, good){ const a = $('answer'); a.hidden = !text; a.textContent = text || ''; a.className = 'answer ' + (good ? 'ok' : 'bad'); }
+const filled = () => { const f = form.elements; return {host: f.host.value.trim(), port: +f.port.value, name: f.name.value.trim(), user: f.user.value.trim(), password: f.password.value, admin: f.admin.value.trim(), admin_password: f.admin_password.value}; };
+async function test(){
+  const r = await callApi('/api/server/database/test', filled());
+  form.elements.admin.value = form.elements.admin_password.value = '';  // used once
+  say(`Connected to MySQL ${r.version}. ` + (r.rows ? `It already holds ${r.rows} rows of DockLiner.` : 'It is ready for the data.'), true);
+  return r;
 }
-
-function renderDiff(ops){
-  const el = document.getElementById('migrationList');
-  if (!ops.length){
-    el.innerHTML = '<div class="empty">Database is in sync. No migrations needed.</div>';
-    return;
-  }
-  el.innerHTML = ops.map(op => `
-    <div class="migration-item risk-${op.risk}">
-      <div><span class="badge badge-${op.risk}">${op.risk}</span></div>
-      <div>
-        <div style="font-weight:600;color:var(--ink);font-size:13px;margin-bottom:4px">${escapeHtml(op.type)} — ${escapeHtml(op.table)}${op.column ? '.' + escapeHtml(op.column) : ''}</div>
-        <div style="color:var(--muted);font-size:12px;margin-bottom:6px">${escapeHtml(op.message)}</div>
-        <div class="migration-sql">${escapeHtml(op.sql)}</div>
-      </div>
-    </div>
-  `).join('');
-  window.currentOps = ops;
-}
-
-async function applyMigrations(){
-  const warning = 'Apply all pending migrations? Low-risk ops add tables/columns. High-risk ops drop columns/tables and cause data loss.';
-  showConfirmModal('Apply migrations?', warning, 'Apply', 'btn-danger', async ()=>{
-    const ops = window.currentOps || [];
-    if (!ops.length) { showToast('No migrations to apply', 'info'); return; }
-    const r = await fetch('/api/migrations/run', {
-      method:'POST',
-      headers:{'Content-Type':'application/json'},
-      body: JSON.stringify({sql: ops.map(o => o.sql)})
+$('test').onclick = () => { if(form.reportValidity()) withBusy($('test'), async () => { say(''); try{ await test(); }catch(e){ say(e.message); } }); };
+form.onsubmit = e => { e.preventDefault(); withBusy($('go'), async () => {
+  say('');
+  try{
+    const r = await test(), body = {...filled(), admin: '', admin_password: '', replace: r.rows > 0};
+    showConfirmModal('Move everything to MySQL?', (r.rows ? `That database already holds ${r.rows} rows of DockLiner. They are deleted and replaced by the data of this server. ` : '') + 'DockLiner restarts at the end; your apps keep running.', r.rows ? 'Replace and move' : 'Move the data', r.rows ? 'btn-danger' : 'btn-primary', async () => {
+      try{ await callApi('/api/server/database/move', body); form.elements.password.value = ''; follow(); }catch(x){ say(x.message); }
     });
-    const d = await r.json();
-    showToast(d.message || (r.ok ? 'Done' : 'Failed'), r.ok ? 'success' : 'error');
-    if (r.ok) { loadInfo(); loadMigrations(); }
-  });
+  }catch(x){ say(x.message); }
+}); };
+async function follow(){
+  moving = true;
+  form.hidden = true; $('moving').hidden = false;
+  let boot = null, last = 'running';
+  try{ boot = (await callApi('/api/ping')).boot_id; }catch(e){}
+  for(;;){
+    await new Promise(r => setTimeout(r, 700));
+    try{
+      if(boot){ const p = await callApi('/api/ping'); if(p.boot_id !== boot) break; }
+      const s = await callApi('/api/server/database/move');
+      last = s.state;
+      $('movingText').textContent = s.step + (s.total ? ` (${s.done.toLocaleString()} of ${s.total.toLocaleString()} rows)` : '');
+      $('movingBar').style.width = (s.state === 'done' ? 100 : s.total ? s.done / s.total * 100 : 1) + '%';
+      if(s.state === 'error' || s.state === 'stopped'){ form.hidden = false; $('moving').hidden = true; moving = false; say(s.error || s.step); return; }
+    }catch(e){ $('movingText').textContent = 'DockLiner restarts...'; }
+  }
+  moving = false;
+  sessionStorage.removeItem('dl:/api/server/database');
+  showToast('DockLiner now uses MySQL');
+  setTimeout(() => location.reload(), 1200);
 }
+$('clean').onclick = () => { const s = $('days'), text = s.selectedOptions[0].textContent; showConfirmModal('Delete old logs?', `Every log older than ${text} is deleted for good. Projects, and the last build and deploy of each, stay.`, 'Delete', 'btn-danger', () => attempt($('clean'), async () => { const r = await callApi('/api/server/database/clean', {days: +s.value}); showToast(r.deleted ? r.deleted.toLocaleString() + ' log lines deleted' : 'There were no logs that old'); load(); })); };
 
-function escapeHtml(t){ return t.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
-
-loadInfo();
+const loadOps = liveData('/api/migrations', d => {
+  $('ops').innerHTML = d.ops.length ? `<p class="hint">This version of DockLiner needs ${d.ops.length === 1 ? 'a change' : d.ops.length + ' changes'} to the tables.</p>` + d.ops.map(o => `<div class="op"><span class="state ${o.risk === 'high' ? 'bad' : 'ok'}">${h(o.message)}</span><pre class="code">${h(o.sql)}</pre></div>`).join('') + '<button type="button" class="btn btn-primary" id="applyOps">Change the tables</button>' : '<span class="state ok">The tables match this version of DockLiner.</span>';
+  if(d.ops.length) $('applyOps').onclick = () => { const bad = d.ops.some(o => o.risk === 'high'); showConfirmModal('Change the tables?', bad ? 'Some changes delete columns together with their data. This cannot be undone.' : 'Only new tables and columns are added. No data is lost.', 'Change them', bad ? 'btn-danger' : 'btn-primary', () => attempt($('applyOps'), async () => { await callApi('/api/migrations/run', {sql: d.ops.map(o => o.sql)}); showToast('Tables changed'); loadOps(); load(); })); };
+}, $('ops'));
 </script>
-
 {% endblock %}

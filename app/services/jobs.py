@@ -30,6 +30,8 @@ _EFFECT = {
     "stop": "Some containers may still be running.",
     "delete": "The project is not deleted.",
     "command": "What the command already did stays, and it may go on inside the container.",
+    "image": "The part that is already downloaded is not used.",
+    "move": "DockLiner goes on with the local file. Nothing in it was changed.",
     "download": "The unfinished download is removed.",
     "upgrade": "DockLiner stays on the version it has now. Once the new version is being put in place, the upgrade first finishes.",
 }

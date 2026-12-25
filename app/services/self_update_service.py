@@ -250,6 +250,9 @@ class SelfUpdateService:
                         src.backup(dst)
                     src.close(); dst.close()
                     (dest / "db_path").write_text(str(db_path), encoding="utf-8")
+            else:  # an update never changes the server's tables by itself, so this copy is only for safety
+                from app.services import db_move
+                db_move.to_file(dest / "dockliner.db")
             cls._log(state, f"backup saved to backups/{dest.name}")
             old = sorted((ROOT / "backups").glob("upgrade_*"), reverse=True)[keep:]
             for o in old:
