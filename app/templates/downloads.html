@@ -29,7 +29,7 @@
 .dl-card .hashes{margin-top:8px;font-size:12px}
 .dl-card .hashes summary{cursor:pointer;color:var(--muted)}
 .dl-card .hashes code{display:block;margin-top:6px;font-family:var(--font-mono);overflow-wrap:anywhere;color:var(--body)}
-.dl-progress{height:6px;background:var(--surface-soft);border-radius:999px;overflow:hidden;margin-top:8px;max-width:320px}
+.dl-progress{height:6px;background:var(--surface-soft);border-radius:999px;overflow:hidden;margin-top:8px}
 .dl-progress .bar{height:100%;background:var(--primary);width:0;transition:width .2s}
 .empty{text-align:center;color:var(--muted);padding:40px 0;font-size:14px}
 .status-done{color:var(--success)}
@@ -153,7 +153,7 @@ function updateDownloadList(downloads){
 function renderCard(el, d){
   const statusClass = d.status==='done'?'status-done':d.status==='error'?'status-error':'status-'+d.status;
   let progress = '';
-  if(d.total_bytes && d.total_bytes > 0){
+  if(d.status !== 'done' && d.status !== 'error' && d.total_bytes > 0){
     const pct = Math.min(100, Math.round((d.size_bytes||0)/d.total_bytes*100));
     progress = `<div class="dl-progress"><div class="bar" style="width:${pct}%"></div></div>
                     <div class="meta">${pct}% · ${fmtBytes(d.size_bytes)} / ${fmtBytes(d.total_bytes)}</div>`;

@@ -1,0 +1,130 @@
+{% extends "base.html" %}
+{% block title %}Timeline — DockLiner{% endblock %}
+{% block content %}
+<h1 class="sr-only">Timeline</h1>
+<style>
+.go-to{display:flex;align-items:center;gap:8px;font-size:13px;margin-left:auto} .go-to input{width:auto}
+#tlNote{font-size:12px;color:var(--muted)}
+.at-time{display:flex;align-items:center;gap:4px}
+.under-grid{display:grid;grid-template-columns:minmax(0,1.7fr) minmax(300px,1fr);gap:14px;margin-top:14px;align-items:start} .under-grid .panel{margin:0}
+#atProcs{min-width:600px} #mostTable{min-width:960px} .small-rows td,.small-rows th{padding:6px 8px}
+.cap{font-size:12.5px;font-weight:600;color:var(--ink);margin:16px 0 4px} .cap:first-child{margin-top:0}
+.ev{display:grid;grid-template-columns:auto 1fr;gap:4px 10px;padding:7px 0;border-bottom:1px solid var(--hairline);font-size:12.5px;color:var(--ink);overflow-wrap:anywhere} .ev:last-child{border:0} .ev time{grid-column:2;color:var(--muted);font-size:12px}
+.runs{display:grid;gap:10px;margin-top:16px} .runs > div{border:1px solid var(--hairline);border-radius:var(--radius-md);padding:10px 12px;font-size:12.5px} .runs code{display:block;font-family:var(--font-mono);color:var(--ink);overflow-wrap:anywhere} .runs span{color:var(--muted)}
+@media(max-width:1200px){.under-grid{grid-template-columns:minmax(0,1fr)}} @media(max-width:768px){.go-to{margin:0;width:100%} .go-to input{flex:1;min-width:0}}
+</style>
+<section class="panel" style="margin:0">
+  <div class="bar" style="margin:0">
+    <span class="seg" id="spans" role="group" aria-label="Period"><button type="button" data-span="3600">1 hour</button><button type="button" data-span="21600">6 hours</button><button type="button" data-span="86400">24 hours</button><button type="button" data-span="604800">7 days</button><button type="button" data-span="2592000">1 month</button></span>
+    <span class="at-time"><button type="button" class="icon-btn" id="back" title="Earlier" aria-label="Earlier"><span class="material-symbols-outlined">chevron_left</span></button><button type="button" class="icon-btn" id="forth" title="Later" aria-label="Later"><span class="material-symbols-outlined">chevron_right</span></button></span>
+    <button type="button" class="btn btn-secondary btn-sm" id="toNow">Now</button>
+    <label class="go-to">Go to <input class="input" type="datetime-local" id="goTo"></label>
+  </div>
+  <div id="charts"></div>
+  <p id="tlNote" style="margin:10px 0 0">Click a moment in any chart to see what ran then.</p>
+</section>
+<div class="under-grid">
+  <section class="panel">
+    <h2><span id="atTitle">What ran</span><span class="at-time" style="margin-left:auto"><button type="button" class="icon-btn" id="minuteBack" title="One step earlier" aria-label="One step earlier"><span class="material-symbols-outlined">chevron_left</span></button><button type="button" class="icon-btn" id="minuteForth" title="One step later" aria-label="One step later"><span class="material-symbols-outlined">chevron_right</span></button></span></h2>
+    <div class="facts4" id="atHost" style="margin-bottom:14px"></div>
+    <div class="scroll-x tall"><table class="rows set" id="atProcs"></table></div>
+  </section>
+  <section class="panel" id="atSide"></section>
+  <section class="panel" style="grid-column:1/-1">
+    <h2>Used the most in this period <small id="mostNote"></small></h2>
+    <div class="scroll-x tall"><table class="rows set" id="mostTable"></table></div>
+  </section>
+</div>
+<script src="{{ static_url('js/server.js') }}"></script>
+<script src="{{ static_url('js/charts.js') }}"></script>
+<script>
+const $ = id => document.getElementById(id), h = escapeHtml, q = new URLSearchParams(location.search);
+const nowTs = () => Math.floor(Date.now() / 1000);
+let span = +q.get('span') || 86400, at = +q.get('at') || null, end = null, data = null, moments = [], sort = 'cpu', most = 'cpu', turn = 0, pickTurn = 0;
+if(at) end = Math.min(nowTs(), at + span / 2);  // null: up to now
+const share = v => pct(v), gb = sized;
+const DEFS = [
+  {title: 'CPU', unit: share, max: 100, series: [['cpu', 'Average'], ['cpu_max', 'Peak']]},
+  {title: 'Memory', unit: share, max: 100, series: [['ram', 'Average'], ['ram_max', 'Peak']]},
+  {title: 'Storage used', unit: share, max: 100, series: [['disk', 'Used']]},
+  {title: 'Disk activity', unit: v => sized(v) + '/s', bytes: true, series: [['disk_read', 'Read'], ['disk_write', 'Written']]},
+  {title: 'Network', unit: v => sized(v) + '/s', bytes: true, series: [['net_in', 'Received'], ['net_out', 'Sent']]},
+];
+const charts = timeCharts($('charts'), DEFS, {pick: ts => choose(ts), height: 96});
+const local = ts => { const d = new Date(ts * 1000 - new Date(ts * 1000).getTimezoneOffset() * 60000); return d.toISOString().slice(0, 16); };
+function remember(){ const p = new URLSearchParams({span}); if(at) p.set('at', at); history.replaceState(null, '', '?' + p); }
+async function load(){
+  const mine = ++turn, to = end || nowTs(), from = to - span;
+  document.querySelectorAll('[data-span]').forEach(b => b.setAttribute('aria-pressed', +b.dataset.span === span));
+  $('forth').disabled = !end; $('goTo').max = local(nowTs());
+  try{
+    const d = await callApi(`/api/server/timeline?from=${from}&to=${to}`);
+    if(mine !== turn) return;
+    data = d; moments = d.points.map(p => p[0]);
+    charts.show(d);
+    $('tlNote').textContent = `Click a moment in any chart to see what ran then. Dots on top are alerts and deploys. ${d.recorded_since ? 'Recorded since ' + moment(d.recorded_since) + ', kept for ' + d.keep_days + ' days.' : ''}`;
+    if(at === null && moments.length) choose(moments[moments.length - 1], true); else charts.choose(at);
+    loadMost(from, to);
+  }catch(e){ if(mine === turn) showToast(e.message, 'error'); }
+}
+async function choose(ts, quiet){
+  at = ts; charts.choose(ts); if(!quiet) remember();
+  $('goTo').value = local(ts);
+  const mine = ++pickTurn;
+  try{
+    const d = await callApi(`/api/server/timeline/at?ts=${ts}&step=${data ? data.step : 60}&by=${sort}`);
+    if(mine === pickTurn) drawAt(d);
+  }catch(e){ if(mine === pickTurn) showToast(e.message, 'error'); }
+}
+let shownAt = null;
+const HEAD = [['cpu', 'CPU'], ['ram', 'Memory'], ['disk_read', 'Disk read'], ['disk_write', 'Disk write']], SHOW = {cpu: pct, ram: sized, disk_read: perSec, disk_write: perSec};
+const cols = w => `<colgroup>${w.map(x => `<col${x ? ` style="width:${x}px"` : ''}>`).join('')}</colgroup>`;
+const heads = by => HEAD.map(([k, t]) => `<th class="num"><button type="button" class="sort" data-sort="${k}" aria-pressed="${k === by}">${t}</button></th>`).join('');
+function drawAt(d){
+  shownAt = d;
+  const o = d.host;
+  $('atTitle').textContent = 'What ran at ' + moment(d.ts);
+  $('atHost').innerHTML = o ? fact('CPU', pct(o.cpu), 'peak ' + pct(o.cpu_max), o.cpu) + fact('Memory', pct(o.ram), 'swap ' + pct(o.swap), o.ram) + fact('Storage used', pct(o.disk), 'on the main disk', o.disk) + fact('Disk activity', sized(o.disk_read) + '/s', 'read, ' + sized(o.disk_write) + '/s written') : '<div class="none" style="grid-column:1/-1">Nothing was recorded at this moment.</div>';
+  drawProcs();
+  const table = (title, head, rows) => rows.length ? `<h3 class="cap">${title}</h3><table class="rows small-rows"><thead><tr>${head.map((x, i) => `<th${i ? ' class="num"' : ''}>${x}</th>`).join('')}</tr></thead><tbody>${rows.map(r => `<tr>${r.map((x, i) => `<td${i ? ' class="num"' : ''}>${x}</td>`).join('')}</tr>`).join('')}</tbody></table>` : '';
+  const events = d.events.map(e => `<div class="ev"><span class="state ${e.bad ? 'bad' : e.kind === 'alert' ? 'warn' : ''}"></span><span>${h(e.text)}</span><time>${moment(e.at)}</time></div>`).join('');
+  $('atSide').innerHTML = table('Containers', ['Name', 'CPU', 'Memory'], d.containers.slice(0, 12).map(c => [h(c.name), pct(c.cpu), sized(c.ram)])) + table('Requests in this minute', ['Site', 'Requests', 'Suspicious'], d.requests.slice(0, 10).map(r => [h(r.name), r.hits, r.bad || '-'])) +
+    table('Disks', ['Disk', 'Used', 'Free'], d.disks.slice(0, 10).map(x => [h(x.name), pct(x.used / x.total * 100), sized(x.total - x.used)])) + '<h3 class="cap">What happened around then</h3>' + (events || '<p class="hint" style="margin:6px 0 0">No deploys, actions or alerts within ten minutes.</p>');
+}
+function drawProcs(){
+  const list = [...shownAt.processes].filter(p => !sort.startsWith('disk') || p[sort] > 0).sort((a, b) => b[sort] - a[sort]);
+  const boxed = list.some(p => p.container);
+  $('atProcs').innerHTML = cols(['', ...(boxed ? [140] : []), 80, 90, 96, 96]) + `<thead><tr><th>Program</th>${boxed ? '<th>Container</th>' : ''}${heads(sort)}</tr></thead><tbody>` + (list.map(p => `<tr class="go" tabindex="0" data-name="${h(p.name)}"><td title="${h(p.command || p.name)}">${h(p.name)} <small class="dim">${p.pid || ''}${p.count > 1 ? ' ×' + p.count : ''}</small><span class="under">${h([(p.user || '').split('\\').pop(), p.command].filter(Boolean).join(': '))}</span></td>${boxed ? `<td class="dim" title="${h(p.container || '')}">${h(p.container || '-')}</td>` : ''}${HEAD.map(([k]) => `<td class="num${p[k] ? '' : ' dim'}">${SHOW[k](p[k])}</td>`).join('')}</tr>`).join('') || '<tr><td class="none" colspan="7">No programs were recorded at this moment.</td></tr>') + '</tbody>';
+}
+async function loadMost(from, to){
+  const d = await callApi(`/api/server/timeline/most?from=${from}&to=${to}&by=${most}`).catch(() => null);
+  if(!d) return;
+  $('mostNote').textContent = `${moment(from)} to ${moment(to)}`;
+  $('mostTable').innerHTML = cols(['', 90, 100, 110, 110, 100, 116, 172]) + `<thead><tr><th>Program</th>${heads(most)}<th class="num">Peak CPU</th><th class="num">Peak memory</th><th class="num">Last seen</th></tr></thead><tbody>` + (d.processes.map(p => `<tr class="go" tabindex="0" data-name="${h(p.name)}"><td>${h(p.name)}</td>${HEAD.map(([k]) => `<td class="num${p[k] ? '' : ' dim'}">${SHOW[k](p[k])}</td>`).join('')}<td class="num">${pct(p.cpu_max)}</td><td class="num">${sized(p.ram_max)}</td><td class="num dim">${moment(p.last_seen)}</td></tr>`).join('') || '<tr><td class="none" colspan="8">No programs were recorded in this period.</td></tr>') + '</tbody>';
+}
+/* Everything about one program: its lines, and each way it was started. */
+async function program(name){
+  const to = end || nowTs(), from = to - span, dialog = openDialog(name, skeleton(3));
+  try{
+    const d = await callApi(`/api/server/timeline/program?name=${encodeURIComponent(name)}&from=${from}&to=${to}`);
+    dialog.body.innerHTML = '<div id="progCharts"></div><div class="runs"></div>';
+    timeCharts(dialog.body.firstChild, [{title: 'CPU', unit: share, series: [['cpu', 'CPU']]}, {title: 'Memory', unit: sized, bytes: true, series: [['ram', 'Memory']]}, {title: 'Disk activity', unit: v => sized(v) + '/s', bytes: true, series: [['disk_read', 'Read'], ['disk_write', 'Written']]}], {height: 90, pick: ts => { dialog.close(); choose(ts); }}).show({...d, from, to});
+    dialog.body.lastChild.innerHTML = d.runs.map(r => `<div><code>${h(r.command || name)}</code><span>${[r.user && 'User ' + h(r.user), r.pid && 'process ' + r.pid, r.container && 'container ' + h(r.container), r.project && 'project ' + h(r.project)].filter(Boolean).join(', ')}</span><br><span>${moment(r.first)} to ${moment(r.last)}. CPU average ${pct(r.cpu)}, peak ${pct(r.cpu_max)}. Memory up to ${sized(r.ram_max)}.</span></div>`).join('');
+  }catch(e){ dialog.body.textContent = e.message; }
+}
+document.querySelectorAll('[data-span]').forEach(b => b.onclick = () => { span = +b.dataset.span; if(end && at) end = Math.min(nowTs(), at + span / 2); remember(); load(); });
+const shift = by => { const to = (end || nowTs()) + by * span / 2; end = to >= nowTs() - 30 ? null : Math.round(to); load(); };
+$('back').onclick = () => shift(-1); $('forth').onclick = () => shift(1);
+$('toNow').onclick = () => { end = at = null; history.replaceState(null, '', '?span=' + span); load(); };
+$('goTo').onchange = e => { const ts = Math.floor(new Date(e.target.value).getTime() / 1000); if(!ts) return; const t = Math.min(ts, nowTs()); if(data && t >= data.from && t <= data.to) return choose(t); end = Math.min(nowTs(), Math.round(t + span / 2)); at = t; remember(); load().then(() => choose(t)); };
+const stepBy = n => { const k = moments.findIndex(t => t >= at), to = moments[(k < 0 ? moments.length : k) + n]; if(to) choose(to); };
+$('minuteBack').onclick = () => stepBy(-1); $('minuteForth').onclick = () => stepBy(1);
+for(const [id, set] of [['atProcs', k => { sort = k; if(data && data.step > 60) choose(at, true); else drawProcs(); }], ['mostTable', k => { most = k; const to = end || nowTs(); loadMost(to - span, to); }]]){
+  $(id).addEventListener('click', e => { const s = e.target.closest('[data-sort]'); if(s) set(s.dataset.sort); });
+  rowClicks($(id), r => program(r.dataset.name));
+}
+$('atProcs').innerHTML = $('mostTable').innerHTML = `<tbody><tr><td>${skeleton(3)}</td></tr></tbody>`;
+load().then(() => { if(at) choose(at, true); });
+autoRefresh(60000, () => { if(!end) load(); });
+</script>
+{% endblock %}

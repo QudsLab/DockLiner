@@ -56,7 +56,7 @@ pub fn create(s: &Server, admin: &str, admin_password: &str) -> Res<()> {
     }
     let plain = s.password.replace('\\', "\\\\").replace('\'', "''");
     let help = format!("\n\nOr make them by hand on the server: run  sudo mysql  and paste this:\nCREATE DATABASE IF NOT EXISTS `{0}` CHARACTER SET utf8mb4;\nCREATE USER '{1}'@'localhost' IDENTIFIED BY '{2}';\nCREATE USER '{1}'@'127.0.0.1' IDENTIFIED BY '{2}';\nGRANT ALL PRIVILEGES ON `{0}`.* TO '{1}'@'localhost';\nGRANT ALL PRIVILEGES ON `{0}`.* TO '{1}'@'127.0.0.1';\nThen leave the administrator empty here and press Test again.", s.name, s.user, plain);
-    let d = d.map_err(|e| Fail::new(400, format!("The administrator {admin} can't log in. {}{help}", explain(&e))))?;
+    let d = d.map_err(|e| Fail::new(400, format!("The administrator {admin} can't log in. {}{}", explain(&e), if ["1045", "1698"].iter().any(|c| e.text().contains(c)) { &help } else { "" })))?;
     d.with(|c| {
         if c.q("SELECT COUNT(*) AS n FROM mysql.user WHERE user = ?", &[json!(s.user)])?[0].i("n") > 0 { return bad(format!("The user {} exists already, so its password is not changed. Fill in that password, or choose another user name.", s.user)); }
         let plain = c.q("SELECT @@SESSION.sql_mode AS m", &[])?[0].s("m").contains("NO_BACKSLASH_ESCAPES");

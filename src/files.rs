@@ -70,11 +70,14 @@ pub fn listing(path: &str) -> Res<J> {
     let (total, free) = disk_space(&p);
     Ok(json!({"path": show(&p), "parent": p.parent().map(show).unwrap_or_default(), "items": items, "more": more, "sep": std::path::MAIN_SEPARATOR_STR, "free": free, "total": total}))
 }
+/// DockLiner's own .env holds its passwords: the Config page asks for the password before it shows them.
+fn own_secret(p: &Path) -> Res<()> { if *p == real(".env") { return bad("This is DockLiner's own .env. Open it under Settings, Config, with your password."); } Ok(()) }
 pub fn regular(path: &str) -> Res<PathBuf> {
     let p = real(resolve(path)?);
     if cfg!(unix) && ["/proc", "/sys", "/dev"].iter().any(|k| p.starts_with(k)) { return bad("Files of the running kernel can't be opened here"); }  // some never end
     if !p.exists() { return bad("This file does not exist"); }
     if !p.is_file() { return bad("This is not a file"); }
+    own_secret(&p)?;
     Ok(p)
 }
 fn version(m: &fs::Metadata) -> String { m.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_nanos().to_string()).unwrap_or_default() }
@@ -121,6 +124,7 @@ pub fn make_folder(folder: &str, name: &str) -> Res<String> { let p = real(resol
 pub fn rename(path: &str, to: &str) -> Res<String> {
     let p = resolve(path)?;
     if !there(&p) { return bad("This does not exist any more"); }
+    own_secret(&real(&p))?;
     guard(&p)?;
     let full = Path::new(to).is_absolute();
     let mut t = if full { resolve(to)? } else { p.with_file_name(name_ok(to)?) };
@@ -137,6 +141,7 @@ fn copy_any(p: &Path, t: &Path) -> io::Result<()> { if real_dir(p) { copy_tree(p
 pub fn copy(path: &str, to: &str) -> Res<String> {
     let (p, folder) = (resolve(path)?, real(resolve(to)?));
     if !folder.is_dir() { return bad("The folder to copy to does not exist"); }
+    own_secret(&real(&p))?;
     if !there(&p) { return bad("This does not exist any more"); }
     if real_dir(&p) && folder.starts_with(real(&p)) { return bad("A folder can't be copied into itself"); }
     let (stem, ext) = (p.file_stem().unwrap_or_default().to_string_lossy().into_owned(), p.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default());

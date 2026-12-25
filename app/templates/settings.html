@@ -32,7 +32,7 @@
       <thead><tr><th>Name</th><th>Provider</th><th>Created</th><th>Status</th><th>Actions</th></tr></thead>
       <tbody>
       {% for t in tokens %}
-        <tr data-token-id="{{ t.id }}"><td>{{ t.name }}</td><td>GitHub</td><td>{{ t.created_at.strftime('%Y-%m-%d %H:%M') }}</td><td class="token-status">—</td><td><button type="button" class="btn btn-secondary btn-sm" onclick="testToken({{ t.id }},this)">Test</button> <button type="button" class="btn btn-danger btn-sm" onclick="if(typeof confirmDeleteToken==='function'){confirmDeleteToken({{ t.id }})}else{showConfirmModal('Delete token?', 'This token will be removed permanently.', 'Delete', 'btn-danger', ()=>{ fetch('/api/tokens/{{ t.id }}',{method:'DELETE'}).then(()=>softRefresh()); });}">Delete</button></td></tr>
+        <tr data-token-id="{{ t.id }}"><td data-label="Name">{{ t.name }}</td><td data-label="Provider">GitHub</td><td data-label="Created">{{ t.created_at.strftime('%Y-%m-%d %H:%M') }}</td><td class="token-status" data-label="Status">—</td><td><button type="button" class="btn btn-secondary btn-sm" onclick="testToken({{ t.id }},this)">Test</button> <button type="button" class="btn btn-danger btn-sm" onclick="if(typeof confirmDeleteToken==='function'){confirmDeleteToken({{ t.id }})}else{showConfirmModal('Delete token?', 'This token will be removed permanently.', 'Delete', 'btn-danger', ()=>{ fetch('/api/tokens/{{ t.id }}',{method:'DELETE'}).then(()=>softRefresh()); });}">Delete</button></td></tr>
       {% endfor %}
       </tbody>
     </table>
@@ -399,7 +399,7 @@ async function loadMcpKeys(){
   document.getElementById('pwDefault').style.display = d.default_password ? '' : 'none';
   const day = s => s ? new Date(s * 1000).toLocaleDateString() : 'never';
   document.getElementById('mcpKeys').innerHTML = d.keys.length ? '<table class="table"><thead><tr><th>Name</th><th>Permissions</th><th>Expires</th><th>Last used</th><th></th></tr></thead><tbody>' + d.keys.map(k =>
-    `<tr><td>${escapeHtml(k.name)}</td><td>${k.scopes.map(escapeHtml).join(', ')}</td><td>${k.expired ? '<span style="color:var(--error)">expired</span>' : day(k.expires_at)}</td><td>${day(k.last_used_at)}${k.last_used_ip ? ' from ' + escapeHtml(k.last_used_ip) : ''}</td><td><button type="button" class="btn btn-danger btn-sm" onclick="revokeMcpKey('${escapeHtml(k.id)}')">Revoke</button></td></tr>`).join('') + '</tbody></table>'
+    `<tr><td data-label="Name">${escapeHtml(k.name)}</td><td data-label="May">${k.scopes.map(escapeHtml).join(', ')}</td><td data-label="Expires">${k.expired ? '<span style="color:var(--error)">expired</span>' : day(k.expires_at)}</td><td data-label="Last used">${day(k.last_used_at)}${k.last_used_ip ? ' from ' + escapeHtml(k.last_used_ip) : ''}</td><td><button type="button" class="btn btn-danger btn-sm" onclick="revokeMcpKey('${escapeHtml(k.id)}')">Revoke</button></td></tr>`).join('') + '</tbody></table>'
     : '<p style="color:var(--muted);">No keys. Remote access is off.</p>';
 }
 function createMcpKey(e){

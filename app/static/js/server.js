@@ -72,3 +72,21 @@ function portChips(ports){
     return `<span class="port" title="${p.local ? 'Only this server itself' : 'Everyone'} can reach port ${p.host}. It leads to port ${p.container} in the container.">${icon(p.local ? 'home' : 'public')}<b>${p.host}</b>${p.host === p.container ? '' : `→ ${p.container}`}${udp}</span>`;
   }).join('');
 }
+
+/* Do something that needs the DockLiner password again. The dialog stays open until it worked or was closed. */
+function withPassword(title, text, ok, fn, {danger = false} = {}){
+  const d = openDialog(title, `<form id="pwAsk"><p class="hint"></p><input type="text" name="username" autocomplete="username" hidden><label class="field"><span>Your DockLiner password</span><input class="input" type="password" autocomplete="current-password" required></label><p class="hint" role="alert" style="color:var(--error);margin:10px 0 0" hidden></p></form>`,
+    {small: true, footer: `<button type="button" class="btn btn-secondary" data-close>Cancel</button><button class="btn ${danger ? 'btn-end' : 'btn-primary'}" form="pwAsk"></button>`});
+  const [note, wrong] = d.querySelectorAll('.hint'), input = d.querySelector('[type=password]'), go = d.querySelector('footer .btn:last-child');
+  note.textContent = text; go.textContent = ok; input.focus();
+  d.querySelector('form').onsubmit = e => { e.preventDefault(); withBusy(go, async () => {
+    wrong.hidden = true;
+    try{ await fn(input.value); d.close(); }catch(x){ wrong.textContent = x.message; wrong.hidden = false; input.select(); }
+  }); };
+}
+/* Hand a click or Enter on a row to fn(row). */
+const rowClicks = (table, fn) => { const go = e => { const r = e.target.closest('tr.go'); if(r && !e.target.closest('button,a')){ e.preventDefault(); fn(r); } }; table.addEventListener('click', go); table.addEventListener('keydown', e => { if(e.key === 'Enter') go(e); }); };
+const pct = v => v === null || v === undefined ? '-' : (v >= 10 ? v.toFixed(0) : v.toFixed(1)) + '%';
+const perSec = v => v ? sized(v) + '/s' : '-';
+const meter = (v, limit = 90) => `<span class="mini"><i class="${v >= limit ? 'bad' : ''}" style="width:${Math.min(100, v)}%"></i></span>`;
+const fact = (name, value, note, m) => `<div class="fact"><small>${name}</small><b>${value}</b><span>${note}</span>${m === undefined || m === null ? '' : meter(m)}</div>`;

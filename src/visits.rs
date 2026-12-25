@@ -229,7 +229,7 @@ pub fn report(range: &str) -> Res<J> {
     who.sort_by_key(|w| (-w.i("level"), -(w.i("bad") * 50 + w.i("tries") * 50 + w.i("hits"))));
     let attackers = who.iter().filter(|w| w.i("level") == 2).count();
     let total = |k: &str| sites.iter().map(|s| s.f(k)).sum::<f64>() as i64;
-    let recent: Vec<J> = store::q(&format!("SELECT s.ip AS ip, {SUMS} FROM {} GROUP BY s.ip", store::between("visit", t - 2 * SLOT, t)?), &[])?.into_iter().map(numbers).filter(|v| judge(v).1 == 2).collect();
+    let recent: Vec<J> = store::q(&format!("SELECT s.ip AS ip, {SUMS} FROM {} GROUP BY s.ip", store::between("visit", t - 2 * SLOT, t)?), &[])?.into_iter().map(numbers).filter(heavy).collect();
     Ok(json!({"range": range, "from": since, "to": t, "step": step, "columns": ["ts", "hits", "e4", "e5", "bad"], "points": points.iter().map(|r| J::Array(r.as_object().unwrap().values().map(store::num).collect())).collect::<Vec<_>>(),
         "sites": sites.iter().cloned().map(numbers).collect::<Vec<_>>(), "visitors": who.into_iter().take(150).collect::<Vec<_>>(), "attackers": attackers, "now": recent.len(),
         "total": {"hits": total("hits"), "e4": total("e4"), "e5": total("e5"), "bad": total("bad")},
@@ -240,10 +240,12 @@ pub fn visitor(ip: &str, range: &str) -> Res<J> {
     let rows = store::q(&format!("SELECT s.ts AS ts, n.name AS site, s.hits AS hits, s.e4 AS e4, s.bad AS bad, s.tries AS tries, s.found AS found, s.path AS path, s.agent AS agent FROM {} JOIN mon_name n ON n.id = s.name_id WHERE s.ip = ? ORDER BY s.bad DESC, s.ts DESC LIMIT 200", store::between("visit", now() - monitor::span(range)? - SLOT, store::EVER)?), &[json!(ip)])?;
     Ok(json!({"ip": ip, "rows": rows}))
 }
+/// Worth an alarm. A few tries for a weak spot reach every public server, all day.
+fn heavy(v: &J) -> bool { v.i("most") >= FLOOD || v.i("tries") >= 30 || v.i("bad") >= 60 }
 /// The attackers of the last ten minutes, for an alert. The usual noise of the internet is left out.
 pub fn attack() -> Res<Option<(String, String)>> {
     let rows: Vec<J> = store::q(&format!("SELECT s.ip AS ip, {SUMS} FROM {} GROUP BY s.ip", store::between("visit", now() - 2 * SLOT, store::EVER)?), &[])?.into_iter().map(numbers).collect();
-    let worst: Vec<&J> = rows.iter().filter(|v| v.i("most") >= FLOOD || v.i("tries") >= 30 || v.i("bad") >= 60).collect();
+    let worst: Vec<&J> = rows.iter().filter(|v| heavy(v)).collect();
     let all: i64 = rows.iter().map(|v| v.i("bad")).sum();
     let Some(w) = worst.iter().max_by_key(|v| v.i("hits")).copied().or_else(|| if all >= 300 { rows.iter().max_by_key(|v| v.i("bad")) } else { None }) else { return Ok(None) };
     let what = match judge(w).0 { "flood" => format!("{} sent {} requests in 5 minutes", w.s("ip"), w.i("most")), "guess" => format!("{} tried {} logins", w.s("ip"), w.i("tries")), _ => format!("{} looked for weak spots {} times", w.s("ip"), w.i("bad")) };

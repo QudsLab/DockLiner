@@ -15,7 +15,8 @@
 
 <style>
 .row-actions{white-space:nowrap}
-.row-actions .btn{gap:4px}
+.row-actions .btn{gap:4px;vertical-align:middle;height:28px}
+.projects-table .add-cell,.projects-table .row-actions{text-align:right;width:260px}
 .projects-table .add-cell .btn{color:var(--on-primary);text-transform:none;letter-spacing:0}
 .projects-table td{vertical-align:middle}
 .projects-table td[data-label="Repo"]{max-width:min(420px,28vw);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:var(--font-mono);font-size:12px;color:var(--muted)}
@@ -162,19 +163,19 @@ loadDeleted();
 autoRefresh(15000, () => loadProjects.idle());
 </script>
 
-<section id="deletedProjects" hidden>
+<section id="deletedProjects" class="panel" style="margin-top:14px" hidden>
 <style>
 .deleted-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:12px 0;border-top:1px solid var(--hairline)}
 .deleted-row > div{flex:1;min-width:180px;overflow-wrap:anywhere}
 .deleted-row strong{display:block;font-size:14px;color:var(--ink)}
 .deleted-row span{font-size:12px;color:var(--muted)}
 </style>
-<h2 class="section-title" style="margin-top:28px;">Deleted projects</h2>
+<h2 class="section-title">Deleted projects</h2>
 <p class="section-subtitle">Files and volumes were backed up before the delete.</p>
 <div id="deletedList"></div>
 </section>
 
-<section id="orphanFolders" hidden>
+<section id="orphanFolders" class="panel" style="margin-top:14px" hidden>
 <style>
 .orphan-card{padding:12px 14px;border:1px solid var(--hairline);border-radius:var(--radius-md);background:var(--surface-card);margin-bottom:10px;display:flex;align-items:center;gap:12px}
 .orphan-card .name{font-weight:600;font-size:14px;color:var(--ink);flex:1}
@@ -183,7 +184,7 @@ autoRefresh(15000, () => loadProjects.idle());
 .orphan-card input[type=checkbox]{width:16px;height:16px}
 </style>
 
-<h2 class="section-title" style="margin-top:28px;">Unregistered project folders</h2>
+<h2 class="section-title">Unregistered project folders</h2>
 <p class="section-subtitle">These folders exist on disk but are not tracked by the system.</p>
 
 <div style="display:flex;gap:8px;margin-bottom:14px;flex-wrap:wrap;">

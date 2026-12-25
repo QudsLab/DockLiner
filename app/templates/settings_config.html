@@ -2,21 +2,21 @@
 {% block title %}Config Editor — DockLiner{% endblock %}
 {% block content %}
 <style>
-.config-page{max-width:100%;margin:0 auto;padding:16px 50px 12px;height:100vh;display:flex;flex-direction:column;box-sizing:border-box;overflow:hidden}
+.config-page{max-width:100%;margin:0 auto;padding:10px clamp(24px, 2.2vw, 48px) 16px;height:100vh;display:flex;flex-direction:column;box-sizing:border-box;overflow:hidden}
 
 /* Override base .layout on the settings config page: remove max-width and padding so the config page fills the viewport */
 .config-page{overflow-wrap:anywhere}
 .layout:has(> .config-page){max-width:none;padding:0}
 @media (max-width:768px){.layout:has(> .config-page){padding:0}}
 
-.config-card{background:var(--surface-card);border:1px solid var(--hairline);border-radius:var(--radius-md);padding:16px;display:flex;flex-direction:column;flex:1 1 auto;min-height:0}
+.config-card{background:var(--surface-card);border:1px solid var(--hairline);border-radius:var(--radius-lg);padding:16px 18px;display:flex;flex-direction:column;flex:1 1 auto;min-height:0}
 .config-path{color:var(--muted);font-size:12px;margin-bottom:10px;flex:0 0 auto}
 
 /* Editor wrapper fills remaining card space */
 .editor-wrap{position:relative;width:100%;flex:1 1 auto;min-height:0;border:1px solid rgba(255,115,0,.45);border-radius:10px;overflow:hidden;background:#0b1220;box-shadow:inset 0 4px 18px rgba(0,0,0,.45)}
 
 /* Line numbers */
-.line-gutter{position:absolute;left:0;top:0;bottom:0;width:48px;background:#070b14;border-right:1px solid #1e293b;color:#475569;font-family:var(--font-mono),"JetBrains Mono","Fira Code","Consolas","Liberation Mono","Courier New",monospace;font-size:13px;line-height:1.65;text-align:right;padding:12px 10px 12px 0;overflow:hidden;user-select:none}
+.line-gutter{position:absolute;left:0;top:0;bottom:0;width:48px;background:#070b14;border-right:1px solid #1e293b;color:#475569;font-family:var(--font-mono),"JetBrains Mono","Fira Code","Consolas","Liberation Mono","Courier New",monospace;font-size:12px;line-height:23.1px;text-align:right;padding:12px 10px 12px 0;overflow:hidden;user-select:none}
 
 /* Code layers */
 .code-layer{position:absolute;left:48px;top:0;right:0;bottom:0;margin:0;padding:12px 16px;font-family:var(--font-mono),"JetBrains Mono","Fira Code","Consolas","Liberation Mono","Courier New",monospace;font-size:14px;line-height:1.65;white-space:pre;overflow:auto;tab-size:4;box-sizing:border-box;letter-spacing:normal;word-spacing:normal;font-variant-ligatures:none;text-rendering:geometricPrecision}
@@ -45,18 +45,6 @@
 }
 #configEditor::selection{background:rgba(255,115,0,.25);color:transparent}
 
-/* Custom scrollbars for WebKit browsers */
-.code-layer::-webkit-scrollbar,
-.line-gutter::-webkit-scrollbar{width:10px;height:10px;background:#070b14}
-.code-layer::-webkit-scrollbar-thumb,
-.line-gutter::-webkit-scrollbar-thumb{background:#334155;border-radius:6px;border:2px solid #070b14}
-.code-layer::-webkit-scrollbar-thumb:hover,
-.line-gutter::-webkit-scrollbar-thumb:hover{background:#475569}
-.code-layer::-webkit-scrollbar-corner{background:#070b14}
-
-/* Firefox scrollbar styling */
-.editor-wrap,.code-layer,.line-gutter{scrollbar-width:thin;scrollbar-color:#334155 #070b14}
-
 /* Tokens */
 .token-comment{color:#64748b}
 .token-section{color:#f59e0b}     /* section titles */
@@ -67,6 +55,7 @@
 .token-string{color:#a3e635}                      /* string-ish values */
 .token-number{color:#f472b6}                      /* numbers */
 
+#codeHighlight .hid{filter:blur(5px)} #shield{position:absolute;inset:0;z-index:5;display:grid;place-content:center;justify-items:center;gap:12px;text-align:center;color:var(--body);font-size:13px;padding:20px} #shield[hidden]{display:none}
 .config-actions{display:flex;gap:12px;justify-content:flex-end;margin-top:14px;flex-wrap:wrap;flex:0 0 auto}
 .config-note{color:var(--muted);font-size:12px;margin-top:10px;flex:0 0 auto}
 
@@ -80,7 +69,7 @@
   .config-actions{margin-top:8px;gap:8px}
   .config-note{margin-top:6px;font-size:11px}
   .code-layer{font-size:13px;padding:10px 12px}
-  .line-gutter{width:40px;padding:10px 8px 10px 0}
+  .line-gutter{line-height:21.45px;width:40px;padding:10px 8px 10px 0}
 }
 </style>
 
@@ -91,28 +80,29 @@
     <div class="editor-wrap">
       <div class="line-gutter" id="lineGutter">1</div>
       <pre id="codeHighlight" class="code-layer"><code></code></pre>
-      <textarea id="configEditor" class="code-layer" spellcheck="false"></textarea>
+      <textarea id="configEditor" class="code-layer" spellcheck="false" aria-label=".env" hidden></textarea>
+      <div id="shield"><span class="material-symbols-outlined" style="font-size:32px;color:var(--primary)" aria-hidden="true">lock</span><span>This file holds passwords and keys.</span><button type="button" class="btn btn-primary" onclick="loadConfig()">Show with my password</button></div>
     </div>
     <div id="configErrors" style="display:none; margin-top:14px; padding:12px 14px; border-radius:8px; background:var(--surface-2); color:var(--error); font-size:13px; white-space:pre-wrap;"></div>
     <div class="config-actions">
       <a class="btn btn-secondary btn-sm" href="/settings" style="margin-right:auto">← Back to Settings</a>
-      <button class="btn btn-secondary btn-sm" onclick="loadConfig()">Reload</button>
-      <button class="btn btn-primary btn-sm" onclick="saveConfig(false)">Save</button>
-      <button class="btn btn-primary btn-sm" onclick="saveConfig(true)">Save &amp; Restart</button>
+      <span id="openActions" style="display:contents" hidden><button class="btn btn-secondary btn-sm" id="reveal" onclick="reveal()" aria-pressed="false">Show secrets</button>
+      <button class="btn btn-secondary btn-sm" onclick="shut()">Close</button>
+      <button class="btn btn-secondary btn-sm" onclick="saveConfig(false)">Save</button>
+      <button class="btn btn-primary btn-sm" onclick="saveConfig(true)">Save &amp; Restart</button></span>
     </div>
     <div class="config-note" id="configNote">Service mode: changes need a restart to take full effect.</div>
   </div>
 </div>
 
+<script src="{{ static_url('js/server.js') }}"></script>
 <script>
 const editor = document.getElementById('configEditor');
 const highlight = document.getElementById('codeHighlight');
 const gutter = document.getElementById('lineGutter');
 
-function escapeHtml(str){
-  return str.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
-}
-
+const SECRET = /PASS|SECRET|TOKEN|KEY|PRIVATE/i;
+let revealed = false, password = null, idle = null;
 function colorize(text){
   return text.split('\n').map(line => {
     const trimmed = line.trim();
@@ -143,6 +133,7 @@ function colorize(text){
       let valClass = 'token-val';
       if(/^\d+$/.test(val)) valClass = 'token-number';
       else if(val.startsWith('[') || val.startsWith('"') || val.startsWith("'")) valClass = 'token-string';
+      if(!revealed && val && SECRET.test(key)) valClass += ' hid';
       return `${prefix}<span class="token-key">${escapeHtml(key)}</span><span class="token-eq">=</span><span class="${valClass}">${escapeHtml(val)}</span>`;
     }
     return `<span>${escapeHtml(line)}</span>`;
@@ -182,19 +173,26 @@ editor.addEventListener('input', updateHighlight);
 editor.addEventListener('scroll', syncScroll);
 editor.addEventListener('keydown', insertTab);
 
-async function loadConfig(){
-  const r = await fetch('/api/system/config');
-  const d = await r.json();
-  editor.value = d.content;
+const SAMPLE = '# DockLiner environment configuration\n\n' + Array.from({length: 24}, (_, i) => 'DOCKLINER_SETTING_' + (i + 1) + '=' + 'x'.repeat(8 + i * 7 % 23)).join('\n');
+function show(open){
+  editor.hidden = !open; document.getElementById('shield').hidden = open; document.getElementById('openActions').hidden = !open;
+  highlight.classList.toggle('secret', !open);
+}
+function shut(){ password = null; revealed = false; clearTimeout(idle); editor.value = SAMPLE; updateHighlight(); show(false); editor.scrollTop = 0; syncScroll(); }
+/* Closed again after ten minutes without a key. */
+const stay = () => { clearTimeout(idle); idle = setTimeout(shut, 600000); };
+editor.addEventListener('input', stay);
+function reveal(){ revealed = !revealed; const b = document.getElementById('reveal'); b.textContent = revealed ? 'Blur secrets' : 'Show secrets'; b.setAttribute('aria-pressed', revealed); updateHighlight(); }
+function loadConfig(){
+  withPassword('Open .env', 'The settings of DockLiner, with its passwords and keys.', 'Open', async pw => {
+    editor.value = (await callApi('/api/system/config/open', {login_password: pw})).content;
+    password = pw; updateHighlight(); show(true); stay();
+  });
+}
+async function about(){
+  const d = await callApi('/api/system/config');
   document.getElementById('configPath').textContent = d.path;
-  const note = document.getElementById('configNote');
-  if(d.service){
-    note.textContent = `Running as systemd service “${d.service}”. Save & Restart calls systemctl restart.`;
-  } else {
-    note.textContent = 'Dev mode: Save & Restart will kill the current process and relaunch main.py.';
-  }
-  document.getElementById('configErrors').style.display='none';
-  updateHighlight();
+  document.getElementById('configNote').textContent = d.service ? `Runs as the service "${d.service}". Changes work after Save & Restart.` : 'Changes work after Save & Restart.';
 }
 
 async function saveConfig(restart){
@@ -204,14 +202,14 @@ async function saveConfig(restart){
   const r = await fetch('/api/system/config', {
     method: 'POST',
     headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify({content})
+    body: JSON.stringify({content, login_password: password})
   });
   const d = await r.json().catch(()=>({}));
   if(!r.ok){
-    const errs = (d.errors || [d.detail || 'Save failed']).map(e => '• ' + e).join('\n');
+    const errs = String(d.detail || 'Save failed');
     errDiv.textContent = errs;
     errDiv.style.display='block';
-    showToast(d.detail || 'Validation failed', 'error');
+    showToast('Not saved', 'error');
     return;
   }
   showToast('.env saved', 'success');
@@ -223,6 +221,7 @@ async function saveConfig(restart){
   }
 }
 
-loadConfig();
+shut();
+about().catch(e => showToast(e.message, 'error'));
 </script>
 {% endblock %}

@@ -3,7 +3,7 @@
 {% block content %}
 <h1 class="sr-only">Database</h1>
 <style>
-.dbp{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;align-items:start} .dbp .panel{margin:0} .dbp .stack{display:grid;gap:14px}
+.stack .panel{margin:0} .field .input{display:block} .eye{position:relative;display:block} .eye input{padding-right:44px} .eye .icon-btn{position:absolute;right:3px;top:50%;transform:translateY(-50%)} .answer{white-space:pre-wrap} #tables{min-width:470px}
 .where{display:flex;gap:14px;align-items:center} .where > .material-symbols-outlined{font-size:30px;color:var(--primary)} .where b{display:block;color:var(--ink);font-size:16px;font-weight:600} .where span{font-size:13px;overflow-wrap:anywhere}
 .form{display:grid;grid-template-columns:2fr 1fr;gap:12px} .form .full{grid-column:1/-1}
 details.more{grid-column:1/-1;font-size:13px} details.more summary{cursor:pointer;color:var(--ink);padding:4px 0} details.more > div{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:8px}
@@ -11,29 +11,34 @@ details.more{grid-column:1/-1;font-size:13px} details.more summary{cursor:pointe
 .total{display:flex;justify-content:space-between;align-items:baseline;gap:12px;font-size:13px} .total b{font-size:1.5rem;font-weight:500;color:var(--ink)}
 .sizebar{position:relative;display:block;height:3px;border-radius:2px;background:var(--hairline);margin-top:5px;overflow:hidden} .sizebar i{position:absolute;inset:0 auto 0 0;background:var(--primary)}
 .op{padding:10px 0;border-top:1px solid var(--hairline);font-size:13px;color:var(--ink)} .op .code{margin-top:6px}
-@media(max-width:1000px){.dbp{grid-template-columns:minmax(0,1fr)}}
 </style>
-<div class="dbp">
+<div class="two">
   <div class="stack">
     <section class="panel"><h2>Where DockLiner keeps its data</h2><div id="where"></div></section>
-    <section class="panel" id="movePanel" hidden>
-      <h2>Move to MySQL</h2>
-      <p class="hint">Fill in the database for DockLiner. All projects, tokens, settings, logs and monitoring numbers are copied, then DockLiner restarts with the new database. The local file stays as it is, so you can go back.</p>
+    <section class="panel" id="movePanel">
+      <h2>MySQL login <small id="loginNote"></small></h2>
+      <div id="shut">
+        <div class="form secret" aria-hidden="true"><div class="field"><span>Server</span><span class="input">127.0.0.1</span></div><div class="field"><span>Port</span><span class="input">3306</span></div><div class="field full"><span>Database name</span><span class="input">database</span></div><div class="field"><span>User</span><span class="input">username</span></div><div class="field"><span>Password</span><span class="input">password</span></div></div>
+        <div class="bar" style="margin:16px 0 0"><button type="button" class="btn btn-primary" id="unlock">Show and edit</button><span class="hint" style="margin:0">Asks for your password.</span></div>
+      </div>
+      <div id="open" hidden>
+      <p class="hint" id="moveHint"></p>
       <form id="move" autocomplete="off">
         <div class="form">
           <label class="field"><span>Server</span><input class="input" name="host" value="127.0.0.1" required spellcheck="false"></label>
           <label class="field"><span>Port</span><input class="input" name="port" type="number" value="3306" min="1" max="65535" required></label>
           <label class="field full"><span>Database name</span><input class="input" name="name" value="dockliner" required spellcheck="false"></label>
           <label class="field"><span>User</span><input class="input" name="user" value="dockliner" required spellcheck="false" autocomplete="off"></label>
-          <label class="field full"><span>Password</span><input class="input" name="password" type="password" required autocomplete="new-password"></label>
-          <details class="more"><summary>The database does not exist yet: create it for me</summary>
-            <p class="hint" style="margin:6px 0 0">Needs a MySQL administrator once. DockLiner creates the database and the user above, and does not keep this login.</p>
+          <label class="field"><span>Password</span><span class="eye"><input class="input" name="password" type="password" required autocomplete="new-password"><button type="button" class="icon-btn" id="eye" aria-label="Show the password"><span class="material-symbols-outlined">visibility</span></button></span></label>
+          <details class="more"><summary>The database or user does not exist yet: create it for me</summary>
+            <p class="hint" style="margin:6px 0 0">Needs a MySQL administrator once. DockLiner creates the database and the user above, and does not keep this login. On this server itself root often works with an empty password.</p>
             <div><label class="field"><span>Administrator</span><input class="input" name="admin" placeholder="root" autocomplete="off" spellcheck="false"></label><label class="field"><span>Its password</span><input class="input" name="admin_password" type="password" autocomplete="new-password"></label></div></details>
         </div>
-        <div class="bar" style="margin:16px 0 0"><button type="button" class="btn btn-secondary" id="test">Test the connection</button><button class="btn btn-primary" id="go">Move the data</button></div>
-        <p class="answer" id="answer" hidden></p>
+        <div class="bar" style="margin:16px 0 0"><button type="button" class="btn btn-secondary" id="test">Test</button><button type="button" class="btn btn-secondary" id="keep">Save to .env</button><button class="btn btn-primary" id="go">Move the data to MySQL</button><button type="button" class="btn btn-ghost" id="lock" style="margin-left:auto">Hide</button></div>
+        <p class="answer" id="answer" role="status" hidden></p>
       </form>
       <div id="moving" hidden><p class="hint" id="movingText"></p><span class="mini"><i id="movingBar" style="width:0"></i></span></div>
+      </div>
     </section>
     <section class="panel" id="shape"><h2>Table layout</h2><div id="ops"></div></section>
   </div>
@@ -43,7 +48,7 @@ details.more{grid-column:1/-1;font-size:13px} details.more summary{cursor:pointe
       <div class="total"><b id="logSize">-</b><span id="logLimit"></span></div><span class="mini"><i id="logBar" style="width:0"></i></span>
       <div class="bar" style="margin:16px 0 0"><label class="field" style="display:flex;align-items:center;gap:8px;white-space:nowrap">Delete logs older than <select class="input" id="days"><option value="180">6 months</option><option value="90" selected>3 months</option><option value="30">1 month</option><option value="7">1 week</option></select></label><button type="button" class="btn btn-danger" id="clean">Delete</button></div>
     </section>
-    <section class="panel"><h2>Tables <small id="tableNote"></small></h2><div class="scroll-x"><table class="rows" id="tables"></table></div></section>
+    <section class="panel"><h2>Tables <small id="tableNote"></small></h2><div class="scroll-x"><table class="rows set" id="tables"></table></div></section>
   </div>
 </div>
 <script src="{{ static_url('js/server.js') }}"></script>
@@ -51,11 +56,13 @@ details.more{grid-column:1/-1;font-size:13px} details.more summary{cursor:pointe
 const $ = id => document.getElementById(id), h = escapeHtml, form = $('move');
 const KIND = {log: 'Log', monitor: 'Monitoring', data: 'Data'};
 $('where').innerHTML = skeleton(1); $('tables').innerHTML = `<tbody><tr><td>${skeleton(4)}</td></tr></tbody>`;
-let locked = false, moving = false;
+let locked = false, moving = false, file_ = true, password = null, idle = null;
 const load = liveData('/api/server/database', d => {
   const file = d.kind === 'sqlite', name = {sqlite: 'A local file (SQLite)', mysql: 'MySQL', postgresql: 'PostgreSQL'}[d.kind];
   $('where').innerHTML = `<div class="where">${icon(file ? 'draft' : 'database')}<div><b>${name} ${file ? '' : h(d.version)}</b><span>${file ? h(d.name) : `${h(d.name)} on ${h(d.server)}, as ${h(d.user)}`}</span></div></div><div class="bar" style="margin:14px 0 0"><a class="btn btn-secondary btn-sm" href="/api/server/database/copy">Download a copy</a></div>`;
-  $('movePanel').hidden = !file;
+  file_ = file; $('go').hidden = !file; $('keep').textContent = file ? 'Save to .env' : 'Save and restart';
+  $('loginNote').textContent = file ? d.saved ? 'saved in .env, not used yet' : 'not filled in' : 'in .env, in use';
+  $('moveHint').textContent = file ? 'All projects, tokens, settings, logs and monitoring numbers are copied, then DockLiner restarts with the new database. The local file stays as it is, so you can go back.' : 'DockLiner tries a new login before it writes it to .env and restarts.';
   locked = d.locked;
   if(d.move.state === 'running' && !moving) follow();
   $('logSize').textContent = sized(d.log_bytes);
@@ -64,11 +71,31 @@ const load = liveData('/api/server/database', d => {
   $('logBar').style.width = Math.min(100, part) + '%'; $('logBar').className = part >= 100 ? 'bad' : '';
   const most = Math.max(1, ...d.tables.map(t => t.bytes));
   $('tableNote').textContent = `${d.tables.length}, ${sized(d.tables.reduce((a, t) => a + t.bytes, 0))}`;
-  $('tables').innerHTML = '<thead><tr><th>Table</th><th>Holds</th><th class="num">Rows</th><th class="num">Size</th></tr></thead><tbody>' + d.tables.map(t => `<tr><td>${h(t.database && t.database !== d.name ? t.database + '.' : '')}${h(t.name)}<span class="sizebar"><i style="width:${t.bytes / most * 100}%"></i></span></td><td class="dim">${KIND[t.kind]}</td><td class="num">${t.rows.toLocaleString()}</td><td class="num">${sized(t.bytes)}</td></tr>`).join('') + '</tbody>';
+  $('tables').innerHTML = '<colgroup><col><col style="width:110px"><col style="width:100px"><col style="width:90px"></colgroup><thead><tr><th>Table</th><th>Holds</th><th class="num">Rows</th><th class="num">Size</th></tr></thead><tbody>' + d.tables.map(t => `<tr><td>${h(t.database && t.database !== d.name ? t.database + '.' : '')}${h(t.name)}${t.parts > 1 ? ` <small class="dim">${t.parts} weeks</small>` : ''}<span class="sizebar"><i style="width:${t.bytes / most * 100}%"></i></span></td><td class="dim">${KIND[t.kind]}</td><td class="num">${t.rows.toLocaleString()}</td><td class="num">${sized(t.bytes)}</td></tr>`).join('') + '</tbody>';
 }, $('where'));
 
 function say(text, good){ const a = $('answer'); a.hidden = !text; a.textContent = text || ''; a.className = 'answer ' + (good ? 'ok' : 'bad'); }
 const filled = () => { const f = form.elements; return {host: f.host.value.trim(), port: +f.port.value, name: f.name.value.trim(), user: f.user.value.trim(), password: f.password.value, admin: f.admin.value.trim(), admin_password: f.admin_password.value}; };
+/* Closed again after five minutes without a touch. */
+function shut(){ password = null; clearTimeout(idle); form.reset(); $('open').hidden = true; $('shut').hidden = false; form.elements.password.type = 'password'; say(''); }
+const stay = () => { clearTimeout(idle); if(password !== null) idle = setTimeout(() => { if(!moving) shut(); }, 300000); };
+form.addEventListener('input', stay);
+$('unlock').onclick = () => withPassword('Show the MySQL login', 'The login is in .env on this server.', 'Show', async pw => {
+  const d = await callApi('/api/server/database/login', {login_password: pw});
+  password = pw;
+  if(d.saved) for(const k of ['host', 'port', 'name', 'user', 'password']) form.elements[k].value = d[k];
+  $('shut').hidden = true; $('open').hidden = false; stay();
+});
+$('lock').onclick = shut;
+$('eye').onclick = () => { const i = form.elements.password, on = i.type === 'password'; i.type = on ? 'text' : 'password'; $('eye').firstChild.textContent = on ? 'visibility_off' : 'visibility'; };
+$('keep').onclick = () => { if(!form.reportValidity()) return; withBusy($('keep'), async () => {
+  say('');
+  try{
+    const r = await callApi('/api/server/database/login/save', {...filled(), admin: '', admin_password: '', login_password: password});
+    say(r.restart ? 'Saved. DockLiner restarts with the new login.' : 'Saved to .env. DockLiner keeps using the local file until you move the data.', true);
+    if(r.restart) await DLUpdate.restart(); else load();
+  }catch(e){ say(e.message); }
+}); };
 async function test(){
   const r = await callApi('/api/server/database/test', filled());
   form.elements.admin.value = form.elements.admin_password.value = '';  // used once
@@ -79,14 +106,15 @@ $('test').onclick = () => { if(form.reportValidity()) withBusy($('test'), async 
 form.onsubmit = e => { e.preventDefault(); withBusy($('go'), async () => {
   say('');
   try{
-    const r = await test(), body = {...filled(), admin: '', admin_password: '', replace: r.rows > 0};
+    const r = await test(), body = {...filled(), admin: '', admin_password: '', replace: r.rows > 0, login_password: password};
     showConfirmModal('Move everything to MySQL?', (r.rows ? `That database already holds ${r.rows} rows of DockLiner. They are deleted and replaced by the data of this server. ` : '') + 'DockLiner restarts at the end; your apps keep running.', r.rows ? 'Replace and move' : 'Move the data', r.rows ? 'btn-danger' : 'btn-primary', async () => {
-      try{ await callApi('/api/server/database/move', body); form.elements.password.value = ''; follow(); }catch(x){ say(x.message); }
+      try{ await callApi('/api/server/database/move', body); follow(); }catch(x){ say(x.message); }
     });
   }catch(x){ say(x.message); }
 }); };
 async function follow(){
   moving = true;
+  $('shut').hidden = true; $('open').hidden = false;
   form.hidden = true; $('moving').hidden = false;
   let boot = null, last = 'running';
   try{ boot = (await callApi('/api/ping')).boot_id; }catch(e){}
@@ -98,7 +126,7 @@ async function follow(){
       last = s.state;
       $('movingText').textContent = s.step + (s.total ? ` (${s.done.toLocaleString()} of ${s.total.toLocaleString()} rows)` : '');
       $('movingBar').style.width = (s.state === 'done' ? 100 : s.total ? s.done / s.total * 100 : 1) + '%';
-      if(s.state === 'error' || s.state === 'stopped'){ form.hidden = false; $('moving').hidden = true; moving = false; say(s.error || s.step); return; }
+      if(s.state === 'error' || s.state === 'stopped'){ form.hidden = false; $('moving').hidden = true; moving = false; if(password === null) shut(); else say(s.error || s.step); if(password === null) showToast(s.error || s.step, 'error'); return; }
     }catch(e){ $('movingText').textContent = 'DockLiner restarts...'; }
   }
   moving = false;

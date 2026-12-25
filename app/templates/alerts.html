@@ -28,6 +28,7 @@
       <label class="check"><input type="checkbox" name="sites"><span>An app does not answer for 3 minutes</span></label>
       <label class="check"><input type="checkbox" name="containers"><span>A container of a project crashes</span></label>
       <label class="check"><input type="checkbox" name="logins"><span>Someone tries many wrong passwords</span></label>
+      <label class="check"><input type="checkbox" name="bots"><span>A bot attacks an app or this server</span></label>
       <button class="btn btn-secondary">Save</button>
     </form>
   </aside>
@@ -38,14 +39,14 @@ const $ = id => document.getElementById(id), h = escapeHtml, form = $('limits');
 $('list').innerHTML = skeleton(3);
 let filled = false, devices = 0;
 const load = liveData('/api/server/alerts', d => {
-  $('list').innerHTML = d.alerts.map(a => `<div class="alert-row"><span class="state ${a.ended ? '' : a.level === 'bad' ? 'bad' : 'warn'}"></span><div><b>${h(a.title)}</b><p>${h(a.body)}</p></div><time>${moment(a.at)}<br>${a.ended ? 'over after ' + lasting(a.ended - a.at) : 'still so'}</time></div>`).join('') || '<div class="none">Nothing has gone wrong. New alerts appear here.</div>';
+  $('list').innerHTML = d.alerts.map(a => `<div class="alert-row"><span class="state ${a.ended ? '' : a.level === 'bad' ? 'bad' : 'warn'}"></span><div><b>${h(a.title)}</b><p>${h(a.body)}</p></div><time><a href="/timeline?span=21600&at=${a.at}" title="What ran then" style="color:var(--primary)">${moment(a.at)}</a><br>${a.ended ? 'over after ' + lasting(a.ended - a.at) : 'still so'}</time></div>`).join('') || '<div class="none">Nothing has gone wrong. New alerts appear here.</div>';
   devices = d.devices.length;
   if(!filled) for(const k in d.limits){ const i = form.elements[k]; if(i.type === 'checkbox') i.checked = d.limits[k]; else i.value = d.limits[k]; }
   filled = true;
   if(d.alerts.some(a => !a.seen)) callApi('/api/server/alerts/seen', {}).then(() => document.dispatchEvent(new Event('dl:alerts'))).catch(() => {});
 }, $('list'));
 form.onsubmit = e => { e.preventDefault(); const f = form.elements; attempt(form.querySelector('.btn'), async () => {
-  await callApi('/api/server/alerts/limits', {log_gb: +f.log_gb.value, disk_percent: +f.disk_percent.value, ram_percent: +f.ram_percent.value, sites: f.sites.checked, containers: f.containers.checked, logins: f.logins.checked});
+  await callApi('/api/server/alerts/limits', {log_gb: +f.log_gb.value, disk_percent: +f.disk_percent.value, ram_percent: +f.ram_percent.value, sites: f.sites.checked, containers: f.containers.checked, logins: f.logins.checked, bots: f.bots.checked});
   showToast('Saved'); setTimeout(load, 1500);
 }); };
 autoRefresh(20000, () => load.idle());

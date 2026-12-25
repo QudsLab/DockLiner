@@ -7,7 +7,7 @@ use std::{collections::HashMap, fs, path::Path, sync::{Mutex, OnceLock}, time::S
 use Who::*;
 
 const GROUPS: &[(&str, &str, &str, &[(&str, &str, &str)])] = &[
-    ("overview", "Overview", "space_dashboard", &[("/", "Dashboard", "space_dashboard"), ("/monitor", "Monitor", "monitoring"), ("/alerts", "Alerts", "notifications")]),
+    ("overview", "Overview", "space_dashboard", &[("/", "Dashboard", "space_dashboard"), ("/monitor", "Monitor", "monitoring"), ("/timeline", "Timeline", "timeline"), ("/requests", "Requests", "travel_explore"), ("/alerts", "Alerts", "notifications")]),
     ("projects", "Projects", "deployed_code", &[("/projects", "Projects", "folder"), ("/projects/add", "Add project", "add_box"), ("/downloads", "Downloads", "cloud_download")]),
     ("docker", "Docker", "stacks", &[("/hub", "Containers", "view_in_ar"), ("/images", "Images", "layers")]),
     ("server", "Server", "dns", &[("/files", "Files", "folder_open"), ("/logs", "Logs", "article"), ("/cleanup", "Cleanup", "cleaning_services")]),
@@ -71,7 +71,7 @@ pub fn routes(r: &mut Routes) {
     r.add("GET", "/login", Anyone, |r| render(r, "login.html", json!({})));
     r.add("GET", "/logout", Anyone, |r| render(r, "login.html", json!({})));
     plain! { "/" "dashboard.html" "/projects" "projects.html" "/settings/database" "settings_database.html" "/settings/config" "settings_config.html" "/logs" "system_logs.html" "/hub" "hub.html"
-             "/images" "images.html" "/monitor" "monitor.html" "/alerts" "alerts.html" "/files" "files.html" "/cleanup" "cleanup.html" }
+             "/images" "images.html" "/monitor" "monitor.html" "/timeline" "timeline.html" "/requests" "requests.html" "/alerts" "alerts.html" "/files" "files.html" "/cleanup" "cleanup.html" }
     // From here, not /static: a worker only covers the pages below its own address.
     r.add("GET", "/sw.js", Anyone, |_| Ok(Resp::new(200, "text/javascript; charset=utf-8", fs::read("app/static/sw.js")?).head("cache-control", "no-cache")));
     r.add("GET", "/projects/add", User, |r| render(r, "project_add.html", json!({"tokens": tokens()?})));

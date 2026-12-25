@@ -27,13 +27,15 @@ fn period(r: &Req) -> Res<(i64, i64)> {
 // ---------- processes and ports ----------
 
 fn end_process(r: &Req) -> Answer {
-    auth::confirm(r, &r.json()?)?;
+    let b = r.json()?;
+    auth::confirm(r, &b)?;
     let pid = r.id("pid")?;
     let mut s = System::new();
     s.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing().with_user(UpdateKind::Never));
     let id = Pid::from_u32(u32::try_from(pid).unwrap_or(u32::MAX));
     let Some(p) = s.process(id) else { return missing("This process has ended already") };
     let name = p.name().to_string_lossy().into_owned();
+    if !b.s("name").is_empty() && b.s("name") != name { return missing("This process has ended already"); }  // its number belongs to another one now
     let mut own = vec![Pid::from_u32(std::process::id())];
     while let Some(up) = s.process(*own.last().unwrap()).and_then(|p| p.parent()) { if own.contains(&up) { break; } own.push(up); }
     if own.contains(&id) || pid < 2 || ["systemd", "init", "dockerd", "containerd", "sshd", "system", "wininit.exe", "csrss.exe", "services.exe", "lsass.exe"].contains(&name.to_lowercase().as_str()) { return bad(format!("{name} is needed by the server, so it isn't ended here")); }
@@ -148,7 +150,7 @@ pub fn routes(r: &mut Routes) {
         let b = r.json()?;
         let (s, admin) = (connection(&b)?, text(&b, "admin", Some(""), 80)?);
         if !admin.is_empty() { dbmove::create(&s, &admin, &text(&b, "admin_password", Some(""), 200)?)?; }
-        let mut o = dbmove::check(&s).map_err(plain)?;
+        let mut o = dbmove::check(&s).map_err(|e| Fail::new(400, format!("The user {} can't use this database. {}", s.user, dbmove::explain(&e))))?;
         o["ok"] = json!(true);
         Ok(o.into())
     });

@@ -1,0 +1,61 @@
+{% extends "base.html" %}
+{% block title %}Requests — DockLiner{% endblock %}
+{% block content %}
+<h1 class="sr-only">Requests</h1>
+<style>
+.verdict{display:flex;gap:14px;align-items:center;padding:14px 18px;border:1px solid var(--hairline);border-radius:var(--radius-lg);background:var(--surface-card);margin-bottom:14px} .verdict .material-symbols-outlined{font-size:28px;color:var(--success)} .verdict b{display:block;color:var(--ink);font-size:15px;font-weight:600} .verdict p{margin:2px 0 0;font-size:13px}
+.verdict.warn .material-symbols-outlined{color:var(--warning)} .verdict.bad{border-color:var(--error);background:color-mix(in srgb,var(--error) 10%,var(--surface-card))} .verdict.bad .material-symbols-outlined{color:var(--error)}
+.verdict .seg{margin-left:auto;font-size:13px;flex:none} #who{min-width:1040px} #sites{min-width:800px} .rq{display:grid;gap:14px} .rq .panel{margin:0}
+@media(max-width:900px){.verdict{flex-wrap:wrap} .verdict > div{flex:1;min-width:200px}}
+</style>
+<div class="verdict" id="verdict"><span class="material-symbols-outlined" aria-hidden="true">shield</span><div><b>Looking at the requests</b><p></p></div>
+  <span class="seg" role="group" aria-label="Period"><button type="button" data-range="1h">1 hour</button><button type="button" data-range="24h">24 hours</button><button type="button" data-range="7d">7 days</button><button type="button" data-range="30d">1 month</button></span></div>
+<div class="rq">
+  <section class="panel"><div class="facts4" id="totals"></div><div id="chart"></div></section>
+  <section class="panel"><h2>Who asked <small>the worst first, click one for all it did</small><span class="seg" style="margin-left:auto;font-size:13px" role="group" aria-label="Show"><button type="button" data-show="all" aria-pressed="true">All</button><button type="button" data-show="bots" aria-pressed="false">Bots and attacks</button></span></h2><div class="scroll-x tall"><table class="rows set" id="who"></table></div></section>
+  <section class="panel"><h2>Sites</h2><div class="scroll-x"><table class="rows set" id="sites"></table></div><p class="hint" id="sources" style="margin:14px 0 0"></p></section>
+</div>
+<script src="{{ static_url('js/server.js') }}"></script>
+<script src="{{ static_url('js/charts.js') }}"></script>
+<script>
+const $ = id => document.getElementById(id), h = escapeHtml, n = v => (v || 0).toLocaleString();
+let range = '24h', only = 'all', data = null, turn = 0;
+const KIND = {flood: ['Floods the server', 'Sent far more requests than a person can.'], guess: ['Guesses passwords', 'Many logins were refused.'], scan: ['Looks for weak spots', 'Asked for files that only attackers look for, such as .env or wp-login.php.'], probe: ['Tried a weak spot', 'Asked once or twice for a file that only attackers look for.'], robot: ['Robot', 'Says it is a program, such as a search engine or a monitor.'], visitor: ['Visitor', 'Nothing unusual.']};
+const LEVEL = ['ok', 'warn', 'bad'], cols = w => `<colgroup>${w.map(x => `<col${x ? ` style="width:${x}px"` : ''}>`).join('')}</colgroup>`;
+const chart = timeCharts($('chart'), [{title: 'All requests', unit: n, sum: true, series: [['hits', 'Requests']]}, {title: 'Suspicious requests', unit: n, sum: true, series: [['bad', 'Suspicious']]}], {height: 110, pick: ts => { location.href = `/timeline?span=21600&at=${ts}`; }});
+$('totals').innerHTML = skeleton(1); $('who').innerHTML = `<tbody><tr><td>${skeleton(4)}</td></tr></tbody>`;
+function draw(){
+  const d = data, t = d.total, words = {'1h': 'hour', '24h': '24 hours', '7d': '7 days', '30d': 'month'}[range];
+  const [cls, ic, title, text] = d.now ? ['bad', 'gpp_bad', `${d.now} address${d.now > 1 ? 'es are' : ' is'} attacking now`, 'Seen in the last ten minutes. They are on top of the list below.'] :
+    d.attackers ? ['warn', 'gpp_maybe', `${d.attackers} attacker${d.attackers > 1 ? 's' : ''} in the last ${words}`, 'It is quiet now. Every public server is scanned by bots; look at what they found and at the size.'] :
+    t.hits ? ['', 'verified_user', `No attack in the last ${words}`, 'Nobody flooded the server, guessed passwords or searched for weak spots.'] : ['', 'shield', 'No requests recorded yet', 'Requests are counted from now on.'];
+  $('verdict').className = 'verdict ' + cls; $('verdict').querySelector('.material-symbols-outlined').textContent = ic; $('verdict').querySelector('b').textContent = title; $('verdict').querySelector('p').textContent = text;
+  const found = d.visitors.reduce((a, v) => a + (v.found || 0), 0);
+  $('totals').innerHTML = fact('Requests', n(t.hits), 'in the last ' + words) + fact('Suspicious', n(t.bad), found ? `${n(found)} got an answer, check them` : 'none got what it wanted') + fact('Refused or not found', n(t.e4), 'answers 400 to 499') + fact('Server errors', n(t.e5), 'answers 500 and up');
+  // A minute without a row had no requests: that is a zero, not a gap.
+  const have = new Map(d.points.map(p => [p[0], p])), points = [];
+  for(let ts = Math.ceil(Math.max(d.from, d.recorded_since || d.to) / d.step) * d.step - d.step; ts <= d.to; ts += d.step) points.push(have.get(ts) || [ts, 0, 0, 0, 0]);
+  chart.show({...d, points, events: []});
+  const list = d.visitors.filter(v => only === 'all' || v.level > 0);
+  $('who').innerHTML = cols([210, 190, 100, 100, 116, 172, '']) + '<thead><tr><th>Address</th><th>Looks like</th><th class="num">Requests</th><th class="num">Suspicious</th><th class="num">Wrong logins</th><th class="num">Last seen</th><th>Calls itself</th></tr></thead><tbody>' + (list.map(v => `<tr class="go" tabindex="0" data-ip="${h(v.ip)}"><td>${h(v.ip)}${v.inner ? ' <small class="dim">inside</small>' : ''}</td><td title="${h(KIND[v.kind][1])}"><span class="state ${LEVEL[v.level]}">${KIND[v.kind][0]}</span></td><td class="num">${n(v.hits)}</td><td class="num${v.bad ? '' : ' dim'}">${v.bad ? n(v.bad) : '-'}</td><td class="num${v.tries ? '' : ' dim'}">${v.tries ? n(v.tries) : '-'}</td><td class="num dim">${moment(v.last)}</td><td class="dim" title="${h(v.agent)}">${h(v.agent || 'nothing')}</td></tr>`).join('') || `<tr><td class="none" colspan="7">${only === 'all' ? 'Nobody asked for anything in this period.' : 'No bots and no attacks in this period.'}</td></tr>`) + '</tbody>';
+  $('sites').innerHTML = cols(['', 110, 120, 130, 120, 140]) + '<thead><tr><th>Site</th><th class="num">Requests</th><th class="num">Suspicious</th><th class="num">400 to 499</th><th class="num">Errors</th><th class="num">Busiest minute</th></tr></thead><tbody>' + (d.sites.map(s => `<tr><td>${h(s.name)}</td><td class="num">${n(s.hits)}</td><td class="num">${n(s.bad)}</td><td class="num">${n(s.e4)}</td><td class="num">${n(s.e5)}</td><td class="num">${n(s.most)}</td></tr>`).join('') || '<tr><td class="none" colspan="6">Nothing yet.</td></tr>') + '</tbody>';
+  $('sources').textContent = 'Counted from DockLiner itself' + (d.sources.length ? ', ' + d.sources.join(', ') : '') + '. An app is counted when it, or the nginx, Apache or Caddy in front of it, writes its requests to its log.';
+}
+async function load(){
+  const mine = ++turn;
+  document.querySelectorAll('[data-range]').forEach(b => b.setAttribute('aria-pressed', b.dataset.range === range));
+  try{ const d = await callApi('/api/server/requests?range=' + range); if(mine === turn){ data = d; draw(); } }catch(e){ showToast(e.message, 'error'); }
+}
+document.querySelectorAll('[data-range]').forEach(b => b.onclick = () => { range = b.dataset.range; load(); });
+document.querySelectorAll('[data-show]').forEach(b => b.onclick = () => { only = b.dataset.show; document.querySelectorAll('[data-show]').forEach(x => x.setAttribute('aria-pressed', x === b)); if(data) draw(); });
+rowClicks($('who'), async r => {
+  const v = data.visitors.find(x => x.ip === r.dataset.ip), dialog = openDialog(v.ip, skeleton(3));
+  try{
+    const d = await callApi(`/api/server/requests/visitor?ip=${encodeURIComponent(v.ip)}&range=${range}`);
+    dialog.body.innerHTML = `<p class="hint"><strong>${KIND[v.kind][0]}.</strong> ${KIND[v.kind][1]} ${v.found ? '<strong>Some of what it looked for was answered. Check those addresses.</strong> ' : ''}${v.inner ? 'This address is inside the server or its network, such as a proxy in front of the app. The real address is only known when the proxy passes it on.' : ''}</p><p class="hint">Calls itself: ${h(v.agent || 'nothing')}</p><div class="scroll-x"><table class="rows set" style="min-width:680px">${cols([176, 170, '', 90, 100])}<thead><tr><th>Five minutes from</th><th>Site</th><th>Most telling request</th><th class="num">Requests</th><th class="num">Suspicious</th></tr></thead><tbody>${d.rows.map(x => `<tr><td class="dim">${moment(x.ts)}</td><td>${h(x.site)}</td><td class="wrap">${h(x.path)}</td><td class="num">${n(x.hits)}</td><td class="num">${x.bad ? n(x.bad) : '-'}</td></tr>`).join('')}</tbody></table></div>`;
+  }catch(e){ dialog.body.textContent = e.message; }
+});
+load();
+autoRefresh(60000, () => { if(!$('who').matches(':hover')) load(); });
+</script>
+{% endblock %}
