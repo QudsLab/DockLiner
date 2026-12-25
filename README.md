@@ -226,7 +226,7 @@ In `.env`: `DOCKLINER_BACKUP_KEEP` (default 1) and `DOCKLINER_BACKUP_DIR` (defau
 - **Alerts:** logs over 1 GB, a full disk or memory, an app that does not answer, a crashed container, many wrong passwords. Limits are set on the Alerts page. A phone or browser gets them as notifications after "Turn on notifications" there (needs HTTPS; on iPhone, add DockLiner to the Home Screen first).
 - **Containers and images:** containers of your projects are shown first; those of other people are under Others. Any image can be downloaded, and its files, settings and layers can be read without starting it.
 - **Files:** the administrator can browse and edit all files of the server in the panel. Deleted files go to a trash. MCP keys have no access to this.
-- **Move to MySQL:** Settings, Database copies everything to a MySQL database and restarts with it. The local file is not changed. To go back: `python3 -m app.cli use-local-db --old`. A copy at any time: `python3 -m app.cli backup-db FILE`.
+- **Move to MySQL:** Settings, Database copies everything to a MySQL database and restarts with it. The local file is not changed. To go back with the newest data: `python3 -m app.cli use-local-db`; if the MySQL server is gone, add `--old` to use the local file as it was before the move. A copy at any time: `python3 -m app.cli backup-db FILE`.
 
 ## Remote access (MCP)
 
